@@ -17,6 +17,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
@@ -53,8 +54,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val extra = LocalDaylightColors.current
-    val hasWallpaper = state.wallpaperMode != WallpaperMode.SOLID
-    val cardBg = if (hasWallpaper) extra.cardElevatedBg.copy(alpha = 0.90f) else extra.cardElevatedBg
+    val cardBg = extra.cardElevatedBg.copy(alpha = 1f)
 
     val activePackName = if (state.selectedIconPackPackage.isNullOrBlank()) {
         "System"
@@ -162,19 +162,6 @@ fun SettingsScreen(
                 onClick = { onOpenCategory(SettingsCategory.HOME) }
             )
             SettingsCategoryCard(
-                icon = Icons.Rounded.Explore,
-                iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                iconFg = MaterialTheme.colorScheme.onSecondaryContainer,
-                title = SettingsCategory.DISCOVER.title,
-                summary = if (state.discoverMatchHomeLayout) {
-                    "${state.discoverSearchEngine.displayName} • ${state.discoverSites.size} sites • Matches Home"
-                } else {
-                    "${state.discoverSearchEngine.displayName} • ${state.discoverSites.size} sites • ${state.discoverColumns} cols"
-                },
-                cardBg = cardBg,
-                onClick = { onOpenCategory(SettingsCategory.DISCOVER) }
-            )
-            SettingsCategoryCard(
                 icon = Icons.Rounded.Category,
                 iconBg = extra.actionMintBg,
                 iconFg = extra.actionMintIcon,
@@ -182,6 +169,28 @@ fun SettingsScreen(
                 summary = "$activePackName • ${state.appIconShape.displayName} • ${state.drawerIconSizeDp}dp",
                 cardBg = cardBg,
                 onClick = { onOpenCategory(SettingsCategory.ICONS) }
+            )
+            SettingsCategoryCard(
+                icon = Icons.Rounded.Explore,
+                iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                iconFg = MaterialTheme.colorScheme.onSecondaryContainer,
+                title = SettingsCategory.DISCOVER.title,
+                summary = if (state.discoverMatchHomeLayout) {
+                    "${state.discoverSearchEngine.displayName} • ${state.discoverSites.size} sites • Matches Home"
+                } else {
+                    "${state.discoverSearchEngine.displayName} • ${state.discoverLayoutStyle.displayName} • ${state.discoverColumns} cols"
+                },
+                cardBg = cardBg,
+                onClick = { onOpenCategory(SettingsCategory.DISCOVER) }
+            )
+            SettingsCategoryCard(
+                icon = Icons.Rounded.Backup,
+                iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                iconFg = MaterialTheme.colorScheme.onTertiaryContainer,
+                title = SettingsCategory.BACKUP.title,
+                summary = "Settings, ${state.customAppIcons.size} custom icons, ${state.widgets.size} widgets, ${state.discoverSites.size} sites",
+                cardBg = cardBg,
+                onClick = { onOpenCategory(SettingsCategory.BACKUP) }
             )
             SettingsCategoryCard(
                 icon = Icons.Rounded.Tune,

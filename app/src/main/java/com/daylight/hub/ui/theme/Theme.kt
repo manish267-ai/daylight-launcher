@@ -520,7 +520,17 @@ fun DaylightTheme(
     )
 
     // Properly harmonize EVERY icon & container tint with dynamic Material You tokens + contrast checks!
-    val rawExtra = if (isDynamicActive) {
+    val rawExtra = if (isDynamicActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val shortcutBg = Color(
+            context.getColor(
+                if (darkTheme) android.R.color.system_accent2_800 else android.R.color.system_accent1_100
+            )
+        )
+        val shortcutFg = Color(
+            context.getColor(
+                if (darkTheme) android.R.color.system_accent1_200 else android.R.color.system_accent1_700
+            )
+        )
         DaylightExtraColors(
             actionNeutralBg = colorScheme.surfaceContainerHigh,
             actionNeutralIcon = colorScheme.onSurface,
@@ -536,10 +546,10 @@ fun DaylightTheme(
             navIconActive = colorScheme.onSecondaryContainer,
             navIconInactive = colorScheme.onSurfaceVariant,
             cardElevatedBg = colorScheme.surfaceContainerLow,
-            toggleActiveBg = colorScheme.primary,
-            toggleActiveIcon = colorScheme.onPrimary,
-            toggleInactiveBg = colorScheme.surfaceContainerHigh,
-            toggleInactiveIcon = colorScheme.onSurface,
+            toggleActiveBg = shortcutBg,
+            toggleActiveIcon = shortcutFg,
+            toggleInactiveBg = shortcutBg,
+            toggleInactiveIcon = shortcutFg,
             sunColor = colorScheme.tertiary,
             cloudColor = colorScheme.onSurfaceVariant.copy(alpha = 0.55f)
         )
@@ -559,10 +569,10 @@ fun DaylightTheme(
             navIconActive = colorScheme.onPrimaryContainer,
             navIconInactive = colorScheme.onSurfaceVariant,
             cardElevatedBg = colorScheme.surfaceContainer,
-            toggleActiveBg = colorScheme.primary,
-            toggleActiveIcon = colorScheme.onPrimary,
-            toggleInactiveBg = colorScheme.surfaceContainerHigh,
-            toggleInactiveIcon = colorScheme.onSurface,
+            toggleActiveBg = colorScheme.secondaryContainer,
+            toggleActiveIcon = colorScheme.primary,
+            toggleInactiveBg = colorScheme.secondaryContainer,
+            toggleInactiveIcon = colorScheme.primary,
             sunColor = Color(0xFFF5D160),
             cloudColor = Color(0xFFCBD4E0)
         )
@@ -582,10 +592,10 @@ fun DaylightTheme(
             navIconActive = colorScheme.onPrimaryContainer,
             navIconInactive = colorScheme.onSurfaceVariant,
             cardElevatedBg = colorScheme.surfaceContainerLowest,
-            toggleActiveBg = colorScheme.primary,
-            toggleActiveIcon = colorScheme.onPrimary,
-            toggleInactiveBg = colorScheme.surfaceContainerHigh,
-            toggleInactiveIcon = colorScheme.onSurface,
+            toggleActiveBg = colorScheme.primaryContainer,
+            toggleActiveIcon = colorScheme.primary,
+            toggleInactiveBg = colorScheme.primaryContainer,
+            toggleInactiveIcon = colorScheme.primary,
             sunColor = Color(0xFFF2C94C),
             cloudColor = Color(0xFFD3DCE6)
         )

@@ -25,7 +25,7 @@ class PreferencesRepository(private val context: Context) {
         val wallpaperMode = runCatching {
             WallpaperMode.valueOf(prefs.getString(KEY_WALLPAPER_MODE, WallpaperMode.SOLID.name)!!)
         }.getOrDefault(WallpaperMode.SOLID)
-        val scrim = prefs.getFloat(KEY_WALLPAPER_SCRIM, 0.25f).coerceIn(0f, 0.75f)
+        val scrim = prefs.getFloat(KEY_WALLPAPER_SCRIM, 0.25f).coerceIn(0f, 1f)
         val iconShape = runCatching {
             AppIconShape.valueOf(prefs.getString(KEY_ICON_SHAPE, AppIconShape.ORIGINAL.name)!!)
         }.getOrDefault(AppIconShape.ORIGINAL)
@@ -37,6 +37,7 @@ class PreferencesRepository(private val context: Context) {
             ShortcutLayoutStyle.valueOf(prefs.getString(KEY_SHORTCUT_LAYOUT, ShortcutLayoutStyle.CIRCLE.name)!!)
         }.getOrDefault(ShortcutLayoutStyle.CIRCLE)
         val showLabels = prefs.getBoolean(KEY_SHOW_SHORTCUT_LABELS, true)
+        val homeIconSize = prefs.getInt(KEY_HOME_ICON_SIZE, 62).coerceIn(38, 72)
         val showDrawerLabels = prefs.getBoolean(KEY_SHOW_DRAWER_LABELS, true)
         val drawerIconSize = prefs.getInt(KEY_DRAWER_ICON_SIZE, 50).coerceIn(38, 72)
 
@@ -76,6 +77,7 @@ class PreferencesRepository(private val context: Context) {
             shortcutRows = shortcutRows,
             shortcutLayoutStyle = layoutStyle,
             showShortcutLabels = showLabels,
+            homeIconSizeDp = homeIconSize,
             shortcuts = loadShortcuts(),
             discoverSites = loadDiscoverSites(),
             discoverMatchHomeLayout = discoverMatchHome,
@@ -111,7 +113,7 @@ class PreferencesRepository(private val context: Context) {
     fun savePalette(palette: ThemePalette) = prefs.edit().putString(KEY_PALETTE, palette.name).apply()
     fun saveThemeMode(mode: ThemeMode) = prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
     fun saveWallpaperMode(mode: WallpaperMode) = prefs.edit().putString(KEY_WALLPAPER_MODE, mode.name).apply()
-    fun saveWallpaperScrim(alpha: Float) = prefs.edit().putFloat(KEY_WALLPAPER_SCRIM, alpha.coerceIn(0f, 0.75f)).apply()
+    fun saveWallpaperScrim(alpha: Float) = prefs.edit().putFloat(KEY_WALLPAPER_SCRIM, alpha.coerceIn(0f, 1f)).apply()
     fun saveIconShape(shape: AppIconShape) = prefs.edit().putString(KEY_ICON_SHAPE, shape.name).apply()
     fun saveIconPack(packageName: String?) = prefs.edit().putString(KEY_ICON_PACK_PKG, packageName ?: "").apply()
 
@@ -124,6 +126,7 @@ class PreferencesRepository(private val context: Context) {
 
     fun saveShortcutLayout(style: ShortcutLayoutStyle) = prefs.edit().putString(KEY_SHORTCUT_LAYOUT, style.name).apply()
     fun saveShowShortcutLabels(show: Boolean) = prefs.edit().putBoolean(KEY_SHOW_SHORTCUT_LABELS, show).apply()
+    fun saveHomeIconSize(dp: Int) = prefs.edit().putInt(KEY_HOME_ICON_SIZE, dp.coerceIn(38, 72)).apply()
     fun saveShowDrawerLabels(show: Boolean) = prefs.edit().putBoolean(KEY_SHOW_DRAWER_LABELS, show).apply()
     fun saveDrawerIconSize(dp: Int) = prefs.edit().putInt(KEY_DRAWER_ICON_SIZE, dp.coerceIn(38, 72)).apply()
 
@@ -333,6 +336,7 @@ class PreferencesRepository(private val context: Context) {
         private const val KEY_SHORTCUT_ROWS = "shortcut_rows"
         private const val KEY_SHORTCUT_LAYOUT = "shortcut_layout"
         private const val KEY_SHOW_SHORTCUT_LABELS = "show_shortcut_labels"
+        private const val KEY_HOME_ICON_SIZE = "home_icon_size"
         private const val KEY_DISCOVER_SITES_JSON = "discover_sites_json"
         private const val KEY_DISCOVER_MATCH_HOME = "discover_match_home"
         private const val KEY_DISCOVER_COLS = "discover_cols"

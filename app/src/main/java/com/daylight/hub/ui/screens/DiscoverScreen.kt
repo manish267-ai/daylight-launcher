@@ -214,14 +214,15 @@ fun DiscoverScreen(
 
     val baseTileShape = when (layoutStyle) {
         ShortcutLayoutStyle.CIRCLE -> CircleShape
-        ShortcutLayoutStyle.SQUIRCLE -> RoundedCornerShape(percent = 30)
-        ShortcutLayoutStyle.MINIMAL -> RoundedCornerShape(16.dp)
+        ShortcutLayoutStyle.SQUIRCLE -> RoundedCornerShape(percent = 24)
+        ShortcutLayoutStyle.MINIMAL -> RoundedCornerShape(14.dp)
         ShortcutLayoutStyle.PILL -> CircleShape
     }
-    // Follow Home's app icon shape for website icons when set to a custom shape
+    // Only follow Home's app icon shape when "Match Home layout" is turned on,
+    // so Discover's own Layout style setting always works properly.
     val siteIconShape = when {
         layoutStyle == ShortcutLayoutStyle.PILL -> CircleShape
-        state.appIconShape != AppIconShape.ORIGINAL -> shapeForAppIcon(state.appIconShape)
+        state.discoverMatchHomeLayout && state.appIconShape != AppIconShape.ORIGINAL -> shapeForAppIcon(state.appIconShape)
         else -> baseTileShape
     }
 
@@ -901,13 +902,14 @@ private fun WebsiteShortcutTile(
                 ),
             contentAlignment = Alignment.Center
         ) {
+            val isMinimal = layoutStyle == ShortcutLayoutStyle.MINIMAL
             SiteFaviconBadge(
                 title = title,
                 host = host,
                 favicon = favicon,
-                size = iconSize,
+                size = if (isMinimal) iconSize * 0.78f else iconSize,
                 shape = iconShape,
-                containerColor = backingColor
+                containerColor = if (isMinimal) Color.Transparent else backingColor
             )
         }
         if (showLabel) {

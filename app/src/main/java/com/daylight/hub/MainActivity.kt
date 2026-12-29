@@ -126,6 +126,8 @@ class MainActivity : ComponentActivity() {
     private lateinit var configureWidgetLauncher: ActivityResultLauncher<Intent>
     private lateinit var reconfigureWidgetLauncher: ActivityResultLauncher<Intent>
     private lateinit var pickWallpaperLauncher: ActivityResultLauncher<PickVisualMediaRequest>
+    private lateinit var createBackupLauncher: ActivityResultLauncher<String>
+    private lateinit var openBackupLauncher: ActivityResultLauncher<Array<String>>
     private lateinit var roleHomeLauncher: ActivityResultLauncher<Intent>
     private lateinit var systemStatusMonitor: com.daylight.hub.data.SystemStatusMonitor
 
@@ -230,6 +232,14 @@ class MainActivity : ComponentActivity() {
             ActivityResultContracts.PickVisualMedia()
         ) { uri -> if (uri != null) vm.setCustomWallpaperFromUri(uri) }
 
+        createBackupLauncher = registerForActivityResult(
+            ActivityResultContracts.CreateDocument("application/json")
+        ) { uri -> if (uri != null) vm.backupToUri(uri, appWidgetManager) }
+
+        openBackupLauncher = registerForActivityResult(
+            ActivityResultContracts.OpenDocument()
+        ) { uri -> if (uri != null) vm.restoreFromUri(uri, appWidgetManager, appWidgetHost) }
+
         roleHomeLauncher = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { vm.refreshDeviceStatus() }
@@ -249,6 +259,18 @@ class MainActivity : ComponentActivity() {
                         PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                     )
                 },
+                onBackupToFile = {
+                    suppressHomeResetOnce = true
+                    runCatching {
+                        createBackupLauncher.launch(com.daylight.hub.data.BackupManager.defaultBackupFileName())
+                    }.onFailure { suppressHomeResetOnce = false }
+                },
+                onRestoreFromFile = {
+                    suppressHomeResetOnce = true
+                    runCatching {
+                        openBackupLauncher.launch(arrayOf("application/json", "text/*", "*/*"))
+                    }.onFailure { suppressHomeResetOnce = false }
+                },
                 onSetSuppressHomeReset = { suppressHomeResetOnce = it }
             )
         }
@@ -257,8 +279,9 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // Home button press or re-launch always brings Daylight back to Home
-        if (intent.hasCategory(Intent.CATEGORY_HOME) || intent.action == Intent.ACTION_MAIN) {
+        // Pressing Home returns to Home; returning from Recent Apps keeps the current screen
+        val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
+        if (!fromHistory && intent.hasCategory(Intent.CATEGORY_HOME)) {
             shouldResetToHomeOnStart = false
             vm.returnToHome()
         }
@@ -280,6 +303,9 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         vm.refreshDeviceStatus()
         vm.refreshGreetingTime()
+        if (vm.state.value.autoSyncFavicons) {
+            vm.syncMissingFavicons()
+        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -294,9 +320,6 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         systemStatusMonitor.stop()
         runCatching { appWidgetHost.stopListening() }
-        if (!isChangingConfigurations && !suppressHomeResetOnce) {
-            shouldResetToHomeOnStart = true
-        }
     }
 
     override fun onDestroy() {
@@ -432,6 +455,8 @@ fun DaylightApp(
     onConfigureSystemWidget: (appWidgetId: Int, info: AppWidgetProviderInfo) -> Unit,
     onDeleteWidgetId: (Int) -> Unit,
     onPickGalleryWallpaper: () -> Unit,
+    onBackupToFile: () -> Unit,
+    onRestoreFromFile: () -> Unit,
     onSetSuppressHomeReset: (Boolean) -> Unit
 ) {
     val state by vm.state.collectAsState()
@@ -611,6 +636,7 @@ fun DaylightApp(
                 Scaffold(
                     containerColor = Color.Transparent,
                     bottomBar = {
+                        val isHomeEditing = footerTab == AppTab.HOME && state.isEditingShortcuts
                         FloatingPillFooter(
                             currentTab = footerTab,
                             pagerPositionProvider = { pagerState.currentPage + pagerState.currentPageOffsetFraction },
@@ -624,6 +650,10 @@ fun DaylightApp(
                             onActionClick = {
                                 focusManager.clearFocus(force = true)
                                 keyboard?.hide()
+                                if (isHomeEditing) {
+                                    vm.exitShortcutEditMode()
+                                    return@FloatingPillFooter
+                                }
                                 if (state.isEditingShortcuts) vm.exitShortcutEditMode()
                                 if (state.isEditingWidgets) vm.exitWidgetEditMode()
                                 when (footerTab) {
@@ -633,7 +663,8 @@ fun DaylightApp(
                                     AppTab.SETTINGS -> vm.openSettingsSearch()
                                 }
                             },
-                            useTranslucentBg = isWallpaperMode
+                            useTranslucentBg = isWallpaperMode,
+                            isEditing = isHomeEditing
                         )
                     }
                 ) { innerPadding ->
@@ -758,6 +789,7 @@ fun DaylightApp(
                     onShortcutGridChange = vm::setShortcutGrid,
                     onShortcutLayoutChange = vm::setShortcutLayoutStyle,
                     onShowShortcutLabelsChange = vm::setShowShortcutLabels,
+                    onHomeIconSizeChange = vm::setHomeIconSize,
                     onDiscoverSearchEngineChange = vm::setDiscoverSearchEngine,
                     onDiscoverMatchHomeLayoutChange = vm::setDiscoverMatchHomeLayout,
                     onDiscoverColsChange = vm::setDiscoverColumns,
@@ -771,6 +803,8 @@ fun DaylightApp(
                     onResetDiscoverSites = vm::resetDiscoverSites,
                     onHapticsChange = vm::setHapticsEnabled,
                     onResponsiveMotionChange = vm::setResponsiveMotion,
+                    onBackupToFile = onBackupToFile,
+                    onRestoreFromFile = onRestoreFromFile,
                     onResetDefaults = { vm.resetDefaults(onDeleteWidgetId) },
                     onDismiss = vm::dismissSettingsCategory
                 )

@@ -6,8 +6,14 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.ui.unit.Density
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -58,6 +64,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -106,15 +113,19 @@ fun HomeScreen(
         state.shortcuts.associateBy { it.slotIndex }
     }
 
-    // Track slot bounds in root coordinates for smooth drag-and-drop rearranging
+    // Track slot bounds in root coordinates for smooth free whole-screen drag-and-drop
+    val density = LocalDensity.current
     val slotBounds = remember { mutableStateMapOf<Int, Rect>() }
+    var homeRootPos by remember { mutableStateOf(Offset.Zero) }
     var draggingSlot by remember { mutableStateOf<Int?>(null) }
+    var dragOriginRect by remember { mutableStateOf<Rect?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var hoveredTargetSlot by remember { mutableStateOf<Int?>(null) }
 
     androidx.compose.runtime.LaunchedEffect(isEditing) {
         if (!isEditing) {
             draggingSlot = null
+            dragOriginRect = null
             hoveredTargetSlot = null
             dragOffset = Offset.Zero
         }
@@ -186,9 +197,9 @@ fun HomeScreen(
         }
     }
 
-    // Glide between centered and top-aligned layouts instead of jumping
-    val verticalBias by animateFloatAsState(if (isEditing) 0f else 0.5f, label = "homeBias")
-    val topPadding by animateDpAsState(if (isEditing) 18.dp else 36.dp, label = "homeTop")
+    // Keep shortcuts pinned at their exact normal positions when entering/exiting edit mode
+    val verticalBias = 0.5f
+    val topPadding = 36.dp
     val arrangement = remember(verticalBias) {
         object : Arrangement.Vertical {
             override fun Density.arrange(totalSize: Int, sizes: IntArray, outPositions: IntArray) {
@@ -201,282 +212,334 @@ fun HomeScreen(
         }
     }
 
-    Column(
+    val cols = state.shortcutColumns
+    val rows = state.shortcutRows
+    val latestOnSwapSlots = androidx.compose.runtime.rememberUpdatedState(onSwapSlots)
+
+    val iconSize = if (state.shortcutLayoutStyle == ShortcutLayoutStyle.PILL) {
+        (state.homeIconSizeDp * 0.52f).coerceIn(22f, 38f).dp
+    } else {
+        state.homeIconSizeDp.dp
+    }
+    val rowGap = if (state.shortcutLayoutStyle == ShortcutLayoutStyle.PILL) 10.dp else 20.dp
+    val colGap = if (state.shortcutLayoutStyle == ShortcutLayoutStyle.PILL) 10.dp else 6.dp
+
+    androidx.compose.runtime.LaunchedEffect(cols, rows) {
+        val total = cols * rows
+        slotBounds.keys.filter { it >= total }.forEach { slotBounds.remove(it) }
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
-            .then(
-                if (isEditing) {
-                    Modifier.clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = onExitEditMode
-                    )
-                } else {
-                    Modifier.nestedScroll(swipeUpConnection)
-                }
-            )
-            .statusBarsPadding()
-            .padding(horizontal = 24.dp)
-            .padding(top = topPadding)
+            .onGloballyPositioned { coords ->
+                homeRootPos = coords.positionInRoot()
+            }
     ) {
-
-        // Fixed Greeting Header (tap to edit name on device, stays pinned while scrolling, no separator line)
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
-                .clickable(
-                    enabled = !isEditing,
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = ripple(bounded = false),
-                    onClick = {
-                        haptics.tick()
-                        onEditName()
+                .fillMaxSize()
+                .then(
+                    if (isEditing) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onExitEditMode
+                        )
+                    } else {
+                        Modifier.nestedScroll(swipeUpConnection)
                     }
                 )
-                .padding(vertical = 4.dp)
+                .statusBarsPadding()
+                .padding(horizontal = 24.dp)
+                .padding(top = topPadding)
         ) {
-            Text(
-                text = greetingPair.first,
-                style = MaterialTheme.typography.displayMedium.copy(
-                    fontSize = 40.sp,
-                    lineHeight = 46.sp,
-                    fontWeight = FontWeight.Normal
-                ),
-                color = MaterialTheme.colorScheme.onBackground
-            )
-            Text(
-                text = greetingPair.second,
-                style = MaterialTheme.typography.displayMedium.copy(
-                    fontSize = 40.sp,
-                    lineHeight = 46.sp,
-                    fontWeight = FontWeight.Normal
-                ),
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-
-        Spacer(modifier = Modifier.height(if (isEditing) 18.dp else 20.dp))
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
-                .verticalScroll(scrollState)
-                .padding(bottom = 28.dp),
-            verticalArrangement = arrangement
-        ) {
-            if (!isEditing) {
-                Spacer(modifier = Modifier.weight(0.45f, fill = true))
+            // Greeting stays visible during edit mode; Done lives in the footer.
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable(
+                        enabled = !isEditing,
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = ripple(bounded = false),
+                        onClick = {
+                            haptics.tick()
+                            onEditName()
+                        }
+                    )
+                    .padding(vertical = 4.dp)
+            ) {
+                Text(
+                    text = greetingPair.first,
+                    style = MaterialTheme.typography.displayMedium.copy(
+                        fontSize = 40.sp,
+                        lineHeight = 46.sp,
+                        fontWeight = FontWeight.Normal
+                    ),
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                Text(
+                    text = greetingPair.second,
+                    style = MaterialTheme.typography.displayMedium.copy(
+                        fontSize = 40.sp,
+                        lineHeight = 46.sp,
+                        fontWeight = FontWeight.Normal
+                    ),
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
-        // Unified Customizable Shortcut Grid with Drag-to-Rearrange Edit Mode
-        val cols = state.shortcutColumns
-        val rows = state.shortcutRows
-        val iconSize = when {
-            state.shortcutLayoutStyle == ShortcutLayoutStyle.PILL -> 32.dp
-            cols == 5 -> 52.dp
-            cols == 4 -> 62.dp
-            else -> 68.dp
-        }
-        val rowGap = when {
-            state.shortcutLayoutStyle == ShortcutLayoutStyle.PILL -> 10.dp
-            isEditing && rows >= 4 -> 10.dp
-            else -> 20.dp
-        }
-        val colGap = if (state.shortcutLayoutStyle == ShortcutLayoutStyle.PILL) 10.dp else 6.dp
+            Spacer(modifier = Modifier.height(20.dp))
 
-        Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
-            for (r in 0 until rows) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(colGap),
-                    verticalAlignment = Alignment.Top
-                ) {
-                    for (c in 0 until cols) {
-                        val slotIndex = r * cols + c
-                        val slot = shortcutMap[slotIndex] ?: QuickActionSlot(slotIndex, QuickActionType.EMPTY, "Add")
-                        val isActiveToggle = isShortcutToggleActive(slot.type, state.deviceStatus)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(scrollState, enabled = !isEditing)
+                    .padding(bottom = 28.dp),
+                verticalArrangement = arrangement
+            ) {
+                Spacer(modifier = Modifier.weight(0.45f, fill = true))
 
-                        val (bg, fg) = when {
-                            slot.isEmpty -> extra.toggleInactiveBg to MaterialTheme.colorScheme.onSurfaceVariant
-                            isActiveToggle -> extra.toggleActiveBg to extra.toggleActiveIcon
-                            else -> extra.toggleInactiveBg to extra.toggleInactiveIcon
-                        }
-                        val appIconBmp = if (slot.type == QuickActionType.CUSTOM_APP && slot.customPackage != null) {
-                            state.priorityIconMap[slot.customPackage] ?: appMap[slot.customPackage]?.iconBitmap
-                        } else null
-                        val labelText = when {
-                            slot.type == QuickActionType.BATTERY && state.deviceStatus.batteryPercent > 0 ->
-                                "${state.deviceStatus.batteryPercent}%"
-                            slot.type == QuickActionType.SOUND ->
-                                com.daylight.hub.ui.components.soundModeLabel(state.deviceStatus)
-                            else -> slot.label
-                        }
-
-                        val isBeingDragged = draggingSlot == slotIndex
-                        val isDropTarget = hoveredTargetSlot == slotIndex && draggingSlot != null && draggingSlot != slotIndex
-
-                        val lift by animateFloatAsState(if (isBeingDragged) 1.12f else 1f, label = "slotLift")
-
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .zIndex(if (isBeingDragged) 20f else 1f)
-                                .then(
-                                    if (isEditing && !isBeingDragged) {
-                                        Modifier.onGloballyPositioned { coords ->
-                                            slotBounds[slotIndex] = coords.boundsInRoot()
-                                        }
-                                    } else Modifier
-                                )
-                                .then(
-                                    if (isDropTarget) {
-                                        Modifier
-                                            .clip(RoundedCornerShape(22.dp))
-                                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f))
-                                            .border(
-                                                width = 2.dp,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                shape = RoundedCornerShape(22.dp)
-                                            )
-                                    } else if (isEditing && !isBeingDragged) {
-                                        Modifier
-                                            .clip(RoundedCornerShape(20.dp))
-                                            .border(
-                                                width = 1.dp,
-                                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
-                                                shape = RoundedCornerShape(20.dp)
-                                            )
-                                    } else Modifier
-                                )
-                                .offset {
-                                    if (draggingSlot == slotIndex) IntOffset(dragOffset.x.roundToInt(), dragOffset.y.roundToInt())
-                                    else IntOffset.Zero
-                                }
-                                .graphicsLayer {
-                                    scaleX = lift
-                                    scaleY = lift
-                                }
-                                .then(
-                                    if (isEditing && !slot.isEmpty) {
-                                        Modifier
-                                            .pointerInput(slotIndex) {
-                                                detectDragGestures(
-                                                    onDragStart = {
-                                                        haptics.tick()
-                                                        draggingSlot = slotIndex
-                                                        dragOffset = Offset.Zero
-                                                        hoveredTargetSlot = slotIndex
-                                                    },
-                                                    onDrag = { change, dragAmount ->
-                                                        change.consume()
-                                                        dragOffset += dragAmount
-                                                        val originRect = slotBounds[slotIndex]
-                                                        if (originRect != null) {
-                                                            val center = originRect.center + dragOffset
-                                                            val hit = slotBounds.entries.firstOrNull { (idx, rect) ->
-                                                                idx < cols * rows && rect.contains(center)
-                                                            }?.key
-                                                            if (hit != hoveredTargetSlot) {
-                                                                if (hit != null && hit != slotIndex) haptics.tick()
-                                                                hoveredTargetSlot = hit
-                                                            }
-                                                        }
-                                                    },
-                                                    onDragEnd = {
-                                                        val target = hoveredTargetSlot
-                                                        if (target != null && target != slotIndex) {
-                                                            haptics.confirm()
-                                                            onSwapSlots(slotIndex, target)
-                                                        }
-                                                        draggingSlot = null
-                                                        dragOffset = Offset.Zero
-                                                        hoveredTargetSlot = null
-                                                    },
-                                                    onDragCancel = {
-                                                        draggingSlot = null
-                                                        dragOffset = Offset.Zero
-                                                        hoveredTargetSlot = null
-                                                    }
-                                                )
-                                            }
-                                            .clickable(
-                                                interactionSource = remember { MutableInteractionSource() },
-                                                indication = null,
-                                                onClick = {
-                                                    haptics.tick()
-                                                    onEditSlot(slotIndex)
-                                                }
-                                            )
-                                    } else if (isEditing && slot.isEmpty) {
-                                        Modifier.clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
-                                            indication = null,
-                                            onClick = {
-                                                haptics.tick()
-                                                onEditSlot(slotIndex)
-                                            }
-                                        )
-                                    } else Modifier
-                                )
-                                .padding(vertical = if (isEditing) 6.dp else 0.dp),
-                            contentAlignment = Alignment.TopCenter
+                Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
+                    for (r in 0 until rows) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(colGap),
+                            verticalAlignment = Alignment.Top
                         ) {
-                            ShortcutTile(
-                                label = labelText,
-                                icon = quickActionIcon(slot.type, state.deviceStatus),
-                                containerColor = bg,
-                                contentColor = fg,
-                                layoutStyle = state.shortcutLayoutStyle,
-                                showLabel = state.showShortcutLabels,
-                                iconSizeDp = iconSize,
-                                appIconBitmap = appIconBmp,
-                                appIconShape = state.appIconShape,
-                                isEmptySlot = slot.isEmpty,
-                                enableClick = !isEditing,
-                                onClick = {
-                                    if (slot.isEmpty) onEditSlot(slotIndex)
-                                    else onShortcutClick(slot)
-                                },
-                                onLongClick = { onEnterEditMode() },
-                                modifier = Modifier.fillMaxWidth()
-                            )
+                            for (c in 0 until cols) {
+                                val slotIndex = r * cols + c
+                                val slot = shortcutMap[slotIndex] ?: QuickActionSlot(slotIndex, QuickActionType.EMPTY, "Add")
+                                val isActiveToggle = isShortcutToggleActive(slot.type, state.deviceStatus)
 
-                            // Corner Remove '×' badge in Edit Mode on occupied slots
-                            if (isEditing && !slot.isEmpty && !isBeingDragged) {
+                                val (bg, fg) = when {
+                                    slot.isEmpty -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
+                                    isActiveToggle -> extra.toggleActiveBg to extra.toggleActiveIcon
+                                    else -> extra.toggleInactiveBg to extra.toggleInactiveIcon
+                                }
+                                val appIconBmp = if (slot.type == QuickActionType.CUSTOM_APP && slot.customPackage != null) {
+                                    state.priorityIconMap[slot.customPackage] ?: appMap[slot.customPackage]?.iconBitmap
+                                } else null
+                                val labelText = when {
+                                    slot.type == QuickActionType.BATTERY && state.deviceStatus.batteryPercent > 0 ->
+                                        "${state.deviceStatus.batteryPercent}%"
+                                    slot.type == QuickActionType.SOUND ->
+                                        com.daylight.hub.ui.components.soundModeLabel(state.deviceStatus)
+                                    else -> slot.label
+                                }
+
+                                val isBeingDragged = draggingSlot == slotIndex
+
                                 Box(
                                     modifier = Modifier
-                                        .align(Alignment.TopEnd)
-                                        .padding(top = 0.dp, end = 4.dp)
-                                        .size(22.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.errorContainer)
-                                        .clickable {
-                                            haptics.tick()
-                                            onRemoveSlot(slotIndex)
-                                        },
-                                    contentAlignment = Alignment.Center
+                                        .weight(1f)
+                                        .onGloballyPositioned { coords ->
+                                            slotBounds[slotIndex] = coords.boundsInRoot()
+                                        }
+                                        .then(
+                                            if (isEditing && !slot.isEmpty) {
+                                                Modifier
+                                                    .pointerInput(slotIndex, cols, rows) {
+                                                        detectDragGestures(
+                                                            onDragStart = {
+                                                                haptics.tick()
+                                                                draggingSlot = slotIndex
+                                                                dragOriginRect = slotBounds[slotIndex]
+                                                                dragOffset = Offset.Zero
+                                                                hoveredTargetSlot = slotIndex
+                                                            },
+                                                            onDrag = { change, dragAmount ->
+                                                                change.consume()
+                                                                dragOffset += dragAmount
+                                                                val originRect = dragOriginRect ?: slotBounds[slotIndex]
+                                                                if (originRect != null) {
+                                                                    val center = originRect.center + dragOffset
+                                                                    val hit = slotBounds.entries.firstOrNull { (idx, rect) ->
+                                                                        idx < cols * rows && rect.contains(center)
+                                                                    }?.key
+                                                                    if (hit != hoveredTargetSlot) {
+                                                                        if (hit != null && hit != slotIndex) haptics.tick()
+                                                                        hoveredTargetSlot = hit
+                                                                    }
+                                                                }
+                                                            },
+                                                            onDragEnd = {
+                                                                val target = hoveredTargetSlot
+                                                                if (target != null && target != slotIndex) {
+                                                                    haptics.confirm()
+                                                                    latestOnSwapSlots.value(slotIndex, target)
+                                                                }
+                                                                draggingSlot = null
+                                                                dragOriginRect = null
+                                                                dragOffset = Offset.Zero
+                                                                hoveredTargetSlot = null
+                                                            },
+                                                            onDragCancel = {
+                                                                draggingSlot = null
+                                                                dragOriginRect = null
+                                                                dragOffset = Offset.Zero
+                                                                hoveredTargetSlot = null
+                                                            }
+                                                        )
+                                                    }
+                                                    .clickable(
+                                                        interactionSource = remember { MutableInteractionSource() },
+                                                        indication = null,
+                                                        onClick = {
+                                                            haptics.tick()
+                                                            onEditSlot(slotIndex)
+                                                        }
+                                                    )
+                                            } else if (isEditing && slot.isEmpty) {
+                                                Modifier.clickable(
+                                                    interactionSource = remember { MutableInteractionSource() },
+                                                    indication = null,
+                                                    onClick = {
+                                                        haptics.tick()
+                                                        onEditSlot(slotIndex)
+                                                    }
+                                                )
+                                            } else Modifier
+                                        ),
+                                    contentAlignment = Alignment.TopCenter
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = "Remove shortcut",
-                                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.size(13.dp)
-                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .graphicsLayer {
+                                                alpha = if (isBeingDragged) 0f else 1f
+                                            },
+                                        contentAlignment = Alignment.TopCenter
+                                    ) {
+                                        ShortcutTile(
+                                            label = labelText,
+                                            icon = quickActionIcon(slot.type, state.deviceStatus),
+                                            containerColor = bg,
+                                            contentColor = fg,
+                                            layoutStyle = state.shortcutLayoutStyle,
+                                            showLabel = state.showShortcutLabels,
+                                            iconSizeDp = iconSize,
+                                            appIconBitmap = appIconBmp,
+                                            appIconShape = state.appIconShape,
+                                            isEmptySlot = slot.isEmpty,
+                                            enableClick = !isEditing,
+                                            onClick = {
+                                                if (slot.isEmpty) onEditSlot(slotIndex)
+                                                else onShortcutClick(slot)
+                                            },
+                                            onLongClick = { onEnterEditMode() },
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+
+                                        // Corner Remove '×' badge pops in smoothly on occupied slots during Edit Mode
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = isEditing && !slot.isEmpty && !isBeingDragged,
+                                            enter = fadeIn(tween(130)) + scaleIn(
+                                                initialScale = 0.5f,
+                                                animationSpec = spring(
+                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                    stiffness = Spring.StiffnessMedium
+                                                )
+                                            ),
+                                            exit = fadeOut(tween(90)) + scaleOut(targetScale = 0.5f),
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .padding(top = 0.dp, end = 4.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .clip(CircleShape)
+                                                    .background(MaterialTheme.colorScheme.errorContainer)
+                                                    .clickable {
+                                                        haptics.tick()
+                                                        onRemoveSlot(slotIndex)
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Close,
+                                                    contentDescription = "Remove shortcut",
+                                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                    modifier = Modifier.size(13.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.weight(0.45f, fill = true))
             }
         }
 
-        if (!isEditing) {
-            Spacer(modifier = Modifier.weight(0.45f, fill = true))
-        }
+        // Unclipped screen-wide drag overlay so icons move freely across the entire screen
+        val activeDragSlot = draggingSlot
+        val origin = dragOriginRect
+        if (activeDragSlot != null && origin != null) {
+            val slot = shortcutMap[activeDragSlot] ?: QuickActionSlot(activeDragSlot, QuickActionType.EMPTY, "Add")
+            val isActiveToggle = isShortcutToggleActive(slot.type, state.deviceStatus)
+            val (bg, fg) = when {
+                slot.isEmpty -> MaterialTheme.colorScheme.surfaceContainerHigh to MaterialTheme.colorScheme.onSurfaceVariant
+                isActiveToggle -> extra.toggleActiveBg to extra.toggleActiveIcon
+                else -> extra.toggleInactiveBg to extra.toggleInactiveIcon
+            }
+            val appIconBmp = if (slot.type == QuickActionType.CUSTOM_APP && slot.customPackage != null) {
+                state.priorityIconMap[slot.customPackage] ?: appMap[slot.customPackage]?.iconBitmap
+            } else null
+            val labelText = when {
+                slot.type == QuickActionType.BATTERY && state.deviceStatus.batteryPercent > 0 ->
+                    "${state.deviceStatus.batteryPercent}%"
+                slot.type == QuickActionType.SOUND ->
+                    com.daylight.hub.ui.components.soundModeLabel(state.deviceStatus)
+                else -> slot.label
+            }
+            val dragWidthDp = with(density) { origin.width.toDp() }
+            val lift by animateFloatAsState(
+                targetValue = 1.08f,
+                animationSpec = spring(dampingRatio = 0.7f, stiffness = 620f),
+                label = "overlayLift"
+            )
+            Box(
+                modifier = Modifier
+                    .zIndex(50f)
+                    .offset {
+                        IntOffset(
+                            (origin.left - homeRootPos.x + dragOffset.x).roundToInt(),
+                            (origin.top - homeRootPos.y + dragOffset.y).roundToInt()
+                        )
+                    }
+                    .size(width = dragWidthDp, height = with(density) { origin.height.toDp() })
+                    .graphicsLayer {
+                        scaleX = lift
+                        scaleY = lift
+                    },
+                contentAlignment = Alignment.TopCenter
+            ) {
+                ShortcutTile(
+                    label = labelText,
+                    icon = quickActionIcon(slot.type, state.deviceStatus),
+                    containerColor = bg,
+                    contentColor = fg,
+                    layoutStyle = state.shortcutLayoutStyle,
+                    showLabel = state.showShortcutLabels,
+                    iconSizeDp = iconSize,
+                    appIconBitmap = appIconBmp,
+                    appIconShape = state.appIconShape,
+                    isEmptySlot = slot.isEmpty,
+                    enableClick = false,
+                    onClick = {},
+                    onLongClick = {},
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }

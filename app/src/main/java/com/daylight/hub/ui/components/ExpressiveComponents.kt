@@ -4,7 +4,6 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -511,13 +510,13 @@ fun ExpressivePillButton(
     val isPressed by interactionSource.collectIsPressedAsState()
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.95f else 1f,
+        targetValue = if (isPressed && enabled) 0.96f else 1f,
         animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
         label = "pillBtnScale"
     )
     val bg by animateColorAsState(
         targetValue = if (enabled) containerColor else containerColor.copy(alpha = 0.45f),
-        animationSpec = tween(120),
+        animationSpec = tween(140),
         label = "pillBtnBg"
     )
 
@@ -773,7 +772,9 @@ fun <T> ExpressiveSegmentedControl(
     }
 }
 
-// Flat Material You Floating Pill Dock + Context-Aware Search / Plus Button
+private enum class FooterAction { SEARCH, ADD, DONE }
+
+// Flat Material You Floating Pill Dock + Context-Aware Search / Plus / Done Button
 @Composable
 fun FloatingPillFooter(
     currentTab: AppTab,
@@ -781,6 +782,7 @@ fun FloatingPillFooter(
     onSelectTab: (AppTab) -> Unit,
     onActionClick: () -> Unit,
     useTranslucentBg: Boolean = false,
+    isEditing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val motion = LocalMotionConfig.current
@@ -795,15 +797,56 @@ fun FloatingPillFooter(
     val activePillBg = MaterialTheme.colorScheme.secondaryContainer
     val activeContent = MaterialTheme.colorScheme.onSecondaryContainer
     val inactiveContent = MaterialTheme.colorScheme.onSurfaceVariant
-    val actionBg = if (useTranslucentBg) {
-        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
-    } else {
-        MaterialTheme.colorScheme.primaryContainer
-    }
-    val actionFg = MaterialTheme.colorScheme.onPrimaryContainer
 
-    // Search button ONLY on Home & Settings; Plus button on Widgets & Discover!
-    val isSearchAction = currentTab == AppTab.HOME || currentTab == AppTab.SETTINGS
+    val footerAction = when {
+        isEditing -> FooterAction.DONE
+        currentTab == AppTab.HOME || currentTab == AppTab.SETTINGS -> FooterAction.SEARCH
+        else -> FooterAction.ADD
+    }
+    val targetActionBg = when {
+        isEditing -> MaterialTheme.colorScheme.primary
+        useTranslucentBg -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
+        else -> MaterialTheme.colorScheme.primaryContainer
+    }
+    val targetActionFg = if (isEditing) {
+        MaterialTheme.colorScheme.onPrimary
+    } else {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    }
+    val actionBg by animateColorAsState(
+        targetValue = targetActionBg,
+        animationSpec = tween(durationMillis = 160),
+        label = "footerActionBg"
+    )
+    val actionFg by animateColorAsState(
+        targetValue = targetActionFg,
+        animationSpec = tween(durationMillis = 160),
+        label = "footerActionFg"
+    )
+
+    val donePopScale = remember { androidx.compose.animation.core.Animatable(1f) }
+    val wasEditingRef = remember { androidx.compose.runtime.mutableStateOf(isEditing) }
+    androidx.compose.runtime.LaunchedEffect(isEditing) {
+        if (wasEditingRef.value != isEditing) {
+            wasEditingRef.value = isEditing
+            if (motion.responsiveMotion) {
+                donePopScale.snapTo(0.88f)
+                donePopScale.animateTo(
+                    targetValue = 1.12f,
+                    animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)
+                )
+                donePopScale.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = androidx.compose.animation.core.Spring.DampingRatioMediumBouncy,
+                        stiffness = androidx.compose.animation.core.Spring.StiffnessMedium
+                    )
+                )
+            } else {
+                donePopScale.snapTo(1f)
+            }
+        }
+    }
 
     Row(
         modifier = modifier
@@ -853,13 +896,25 @@ fun FloatingPillFooter(
                         AppTab.SETTINGS -> if (isSelected) Icons.Rounded.Settings else Icons.Outlined.Settings
                     }
 
+                    val tabInteraction = remember { MutableInteractionSource() }
+                    val tabPressed by tabInteraction.collectIsPressedAsState()
+                    val tabScale by animateFloatAsState(
+                        targetValue = if (tabPressed) 0.90f else 1f,
+                        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                        label = "tabScale_${tab.name}"
+                    )
+
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .graphicsLayer {
+                                scaleX = tabScale
+                                scaleY = tabScale
+                            }
                             .clip(RoundedCornerShape(27.dp))
                             .clickable(
-                                interactionSource = remember { MutableInteractionSource() },
+                                interactionSource = tabInteraction,
                                 indication = null,
                                 onClick = {
                                     haptics.tick()
@@ -890,11 +945,11 @@ fun FloatingPillFooter(
             }
         }
 
-        // Right floating flat circle: Search on Home/Settings, Plus on Widgets/Discover
+        // Right floating context-aware action button
         val actionInteraction = remember { MutableInteractionSource() }
         val actionPressed by actionInteraction.collectIsPressedAsState()
         val actionScale by animateFloatAsState(
-            targetValue = if (actionPressed) 0.90f else 1f,
+            targetValue = if (actionPressed) 0.92f else 1f,
             animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
             label = "actionScale"
         )
@@ -902,8 +957,9 @@ fun FloatingPillFooter(
             modifier = Modifier
                 .size(64.dp)
                 .graphicsLayer {
-                    scaleX = actionScale
-                    scaleY = actionScale
+                    val s = actionScale * donePopScale.value
+                    scaleX = s
+                    scaleY = s
                 }
                 .clip(CircleShape)
                 .background(actionBg)
@@ -918,15 +974,47 @@ fun FloatingPillFooter(
             contentAlignment = Alignment.Center
         ) {
             androidx.compose.animation.AnimatedContent(
-                targetState = isSearchAction,
+                targetState = footerAction,
+                transitionSpec = {
+                    if (motion.responsiveMotion) {
+                        androidx.compose.animation.ContentTransform(
+                            targetContentEnter = androidx.compose.animation.fadeIn(tween(140)) +
+                                androidx.compose.animation.scaleIn(
+                                    initialScale = 0.65f,
+                                    animationSpec = spring(dampingRatio = 0.6f, stiffness = 560f)
+                                ),
+                            initialContentExit = androidx.compose.animation.fadeOut(tween(90)) +
+                                androidx.compose.animation.scaleOut(targetScale = 0.65f)
+                        )
+                    } else {
+                        androidx.compose.animation.ContentTransform(
+                            targetContentEnter = androidx.compose.animation.fadeIn(tween(90)),
+                            initialContentExit = androidx.compose.animation.fadeOut(tween(70))
+                        )
+                    }
+                },
                 label = "footerActionIcon"
-            ) { showSearch ->
-                Icon(
-                    imageVector = if (showSearch) Icons.Rounded.Search else Icons.Rounded.Add,
-                    contentDescription = if (showSearch) "Search" else "Add",
-                    tint = actionFg,
-                    modifier = Modifier.size(if (showSearch) 26.dp else 28.dp)
-                )
+            ) { action ->
+                when (action) {
+                    FooterAction.DONE -> Icon(
+                        imageVector = Icons.Rounded.Check,
+                        contentDescription = "Done",
+                        tint = actionFg,
+                        modifier = Modifier.size(27.dp)
+                    )
+                    FooterAction.SEARCH -> Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = "Search",
+                        tint = actionFg,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    FooterAction.ADD -> Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add",
+                        tint = actionFg,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
             }
         }
     }

@@ -196,6 +196,29 @@ object FaviconManager {
         }
     }
 
+    fun readFaviconBytes(context: Context, host: String): ByteArray? {
+        val file = fileForHost(context, host)
+        if (!file.exists() || file.length() == 0L || file.length() > MAX_DOWNLOAD_BYTES) return null
+        return runCatching { file.readBytes() }.getOrNull()
+    }
+
+    fun writeFaviconBytes(context: Context, host: String, bytes: ByteArray): Boolean {
+        if (bytes.isEmpty() || bytes.size > MAX_DOWNLOAD_BYTES) return false
+        val bmp = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull() ?: return false
+        if (bmp.width < 1 || bmp.height < 1) return false
+        val file = fileForHost(context, host)
+        val ok = runCatching {
+            FileOutputStream(file).use { out -> out.write(bytes) }
+            memoryCache[host] = bmp.asImageBitmap()
+            true
+        }.getOrDefault(false)
+        return ok
+    }
+
+    fun clearMemoryCache() {
+        memoryCache.clear()
+    }
+
     fun clearAllFavicons(context: Context) {
         memoryCache.clear()
         runCatching { faviconDir(context).deleteRecursively() }

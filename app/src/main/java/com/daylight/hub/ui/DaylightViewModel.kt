@@ -1,12 +1,14 @@
 package com.daylight.hub.ui
 
 import android.app.Application
+import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.daylight.hub.data.AppIconShape
 import com.daylight.hub.data.AppTab
+import com.daylight.hub.data.BackupManager
 import com.daylight.hub.data.DaylightState
 import com.daylight.hub.data.DeviceHelper
 import com.daylight.hub.data.DiscoverSite
@@ -399,8 +401,9 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun setWallpaperScrim(alpha: Float) {
-        repository.saveWallpaperScrim(alpha)
-        _state.update { it.copy(wallpaperScrimAlpha = alpha.coerceIn(0f, 0.75f)) }
+        val clamped = alpha.coerceIn(0f, 1f)
+        repository.saveWallpaperScrim(clamped)
+        _state.update { it.copy(wallpaperScrimAlpha = clamped) }
     }
 
     fun setAppIconShape(shape: AppIconShape) {
@@ -491,6 +494,12 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
         _state.update { it.copy(showShortcutLabels = show) }
     }
 
+    fun setHomeIconSize(dp: Int) {
+        val clamped = dp.coerceIn(38, 72)
+        repository.saveHomeIconSize(clamped)
+        _state.update { it.copy(homeIconSizeDp = clamped) }
+    }
+
     fun setShowDrawerLabels(show: Boolean) {
         repository.saveShowDrawerLabels(show)
         _state.update { it.copy(showDrawerLabels = show) }
@@ -562,10 +571,10 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
 
     // Settings categories & search
     fun openSettingsCategory(category: SettingsCategory) =
-        _state.update { it.copy(activeSettingsCategory = category) }
+        _state.update { it.copy(activeSettingsCategory = category, backupStatusMessage = null) }
 
     fun dismissSettingsCategory() =
-        _state.update { it.copy(activeSettingsCategory = null) }
+        _state.update { it.copy(activeSettingsCategory = null, backupStatusMessage = null) }
 
     fun openSettingsSearch() = _state.update { it.copy(showSettingsSearchSheet = true) }
     fun dismissSettingsSearch() = _state.update { it.copy(showSettingsSearchSheet = false) }
@@ -1073,6 +1082,7 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
         repository.saveShortcutGrid(4, 1)
         repository.saveShortcutLayout(ShortcutLayoutStyle.CIRCLE)
         repository.saveShowShortcutLabels(true)
+        repository.saveHomeIconSize(62)
         repository.saveShowDrawerLabels(true)
         repository.saveDrawerIconSize(50)
         repository.saveHiddenApps(emptySet())
@@ -1101,6 +1111,7 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
                 shortcutRows = 1,
                 shortcutLayoutStyle = ShortcutLayoutStyle.CIRCLE,
                 showShortcutLabels = true,
+                homeIconSizeDp = 62,
                 showDrawerLabels = true,
                 drawerIconSizeDp = 50,
                 hiddenApps = emptySet(),
@@ -1111,6 +1122,109 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
         }
         refreshInstalledApps(forceClearCache = true)
         if (DeviceHelper.hasInternetConnection(getApplication())) syncMissingFavicons()
+    }
+
+    fun backupToUri(uri: Uri, appWidgetManager: AppWidgetManager?) {
+        val ctx = getApplication<Application>()
+        val snapshot = _state.value
+        if (snapshot.isBackupBusy) return
+        _state.update { it.copy(isBackupBusy = true, backupStatusMessage = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val stream = ctx.contentResolver.openOutputStream(uri)
+                    ?: error("Could not open file for saving")
+                BackupManager.exportBackup(ctx, snapshot, appWidgetManager, stream).getOrThrow()
+            }
+            val msg = if (result.isSuccess) {
+                "Backup saved."
+            } else {
+                "Could not save backup file."
+            }
+            _state.update { it.copy(isBackupBusy = false, backupStatusMessage = msg) }
+        }
+    }
+
+    fun restoreFromUri(
+        uri: Uri,
+        appWidgetManager: AppWidgetManager?,
+        appWidgetHost: AppWidgetHost?
+    ) {
+        val ctx = getApplication<Application>()
+        val currentSnapshot = _state.value
+        if (currentSnapshot.isBackupBusy) return
+        _state.update { it.copy(isBackupBusy = true, backupStatusMessage = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val stream = ctx.contentResolver.openInputStream(uri)
+                    ?: error("Could not open backup file")
+                BackupManager.restoreBackup(
+                    context = ctx,
+                    repository = repository,
+                    appWidgetManager = appWidgetManager,
+                    appWidgetHost = appWidgetHost,
+                    currentWidgets = currentSnapshot.widgets,
+                    inputStream = stream
+                ).getOrThrow()
+            }
+            result.onSuccess { summary ->
+                summary.unusedOldWidgetIds.forEach { oldId ->
+                    runCatching { appWidgetHost?.deleteAppWidgetId(oldId) }
+                }
+                val reloaded = repository.loadState()
+                val priorityPkgs = reloaded.shortcuts.mapNotNull { it.customPackage }.toSet()
+                val preloadedIcons = DeviceHelper.preloadPriorityIconsSync(
+                    context = ctx,
+                    iconPackPackage = reloaded.selectedIconPackPackage,
+                    priorityPackages = priorityPkgs,
+                    customAppIcons = reloaded.customAppIcons
+                )
+                val preloadedFavicons = FaviconManager.preloadFaviconsSync(ctx, reloaded.discoverSites)
+                val offlineCount = FaviconManager.countSavedIcons(ctx, reloaded.discoverSites)
+                val widgetNote = if (summary.widgetsSkipped > 0) {
+                    ", ${summary.widgetsRestored} widgets (${summary.widgetsSkipped} need to be re-added)"
+                } else {
+                    ", ${summary.widgetsRestored} widgets"
+                }
+                val msg = "Restored settings, ${summary.customIconsCount} custom icons$widgetNote, and ${summary.websitesCount} websites."
+
+                _state.update { current ->
+                    reloaded.copy(
+                        currentTab = current.currentTab,
+                        activeSettingsCategory = current.activeSettingsCategory,
+                        showNameSheet = false,
+                        isEditingWidgets = false,
+                        isEditingShortcuts = false,
+                        customWallpaperBitmap = if (reloaded.wallpaperMode == WallpaperMode.CUSTOM) current.customWallpaperBitmap else null,
+                        installedApps = current.installedApps,
+                        availableIconPacks = current.availableIconPacks,
+                        widgetGroups = current.widgetGroups,
+                        deviceStatus = current.deviceStatus,
+                        isDefaultLauncher = current.isDefaultLauncher,
+                        currentHour = current.currentHour,
+                        priorityIconMap = preloadedIcons,
+                        faviconMap = preloadedFavicons,
+                        offlineFaviconCount = offlineCount,
+                        isBackupBusy = false,
+                        backupStatusMessage = msg
+                    )
+                }
+                if (reloaded.wallpaperMode == WallpaperMode.CUSTOM && _state.value.customWallpaperBitmap == null) {
+                    val bmp = DeviceHelper.loadBitmapFromFile(repository.customWallpaperFile)
+                    if (bmp != null) _state.update { it.copy(customWallpaperBitmap = bmp) }
+                }
+                refreshInstalledApps(forceClearCache = false)
+                if (reloaded.autoSyncFavicons && DeviceHelper.hasInternetConnection(ctx)) {
+                    syncMissingFavicons()
+                }
+            }.onFailure {
+                _state.update {
+                    it.copy(
+                        isBackupBusy = false,
+                        backupStatusMessage = "Could not read that file. Please choose a valid Daylight backup."
+                    )
+                }
+            }
+        }
     }
 
     fun refreshGreetingTime() {

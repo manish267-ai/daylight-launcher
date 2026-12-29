@@ -9,16 +9,23 @@ import android.os.Bundle
 import android.util.SizeF
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.shrinkHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -74,6 +81,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -90,6 +98,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
 import com.daylight.hub.data.DaylightState
 import com.daylight.hub.data.LauncherWidget
+import com.daylight.hub.ui.components.CrispMotion
 import com.daylight.hub.ui.components.ExpressivePillButton
 import com.daylight.hub.ui.components.LocalMotionConfig
 import com.daylight.hub.ui.components.LongPressAppWidgetHostView
@@ -217,16 +226,6 @@ fun WidgetsScreen(
                 overflow = TextOverflow.Ellipsis
             )
 
-            val addBg by animateColorAsState(
-                targetValue = if (isEditing) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.primary,
-                animationSpec = tween(durationMillis = 150),
-                label = "widgetAddBg"
-            )
-            val addFg by animateColorAsState(
-                targetValue = if (isEditing) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimary,
-                animationSpec = tween(durationMillis = 150),
-                label = "widgetAddFg"
-            )
             val editBg by animateColorAsState(
                 targetValue = if (isEditing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
                 animationSpec = tween(durationMillis = 150),
@@ -237,50 +236,123 @@ fun WidgetsScreen(
                 animationSpec = tween(durationMillis = 150),
                 label = "widgetEditFg"
             )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                // Left button: full pill (Add widget)
-                Box(
-                    modifier = Modifier
-                        .width(52.dp)
-                        .height(42.dp)
-                        .clip(CircleShape)
-                        .background(addBg)
-                        .clickable {
-                            haptics.tick()
-                            if (isEditing) {
-                                selectedWidgetId = null
-                                clearPreviewState()
-                                onExitEditMode()
-                            }
-                            onOpenWidgetPicker()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Add,
-                        contentDescription = "Add widget",
-                        tint = addFg,
-                        modifier = Modifier.size(21.dp)
-                    )
-                }
-
-                // Right button: rounded inner corners + pill outer corners (Edit / Done)
-                Box(
-                    modifier = Modifier
-                        .width(52.dp)
-                        .height(42.dp)
-                        .clip(
-                            RoundedCornerShape(
-                                topStart = 10.dp,
-                                bottomStart = 10.dp,
-                                topEnd = 21.dp,
-                                bottomEnd = 21.dp
+            val editInnerCorner by animateDpAsState(
+                targetValue = if (isEditing) 21.dp else 10.dp,
+                animationSpec = CrispMotion.slideDpSpec(motion.responsiveMotion),
+                label = "widgetEditInnerCorner"
+            )
+            val editWidth by animateDpAsState(
+                targetValue = if (isEditing) 64.dp else 52.dp,
+                animationSpec = CrispMotion.slideDpSpec(motion.responsiveMotion),
+                label = "widgetEditWidth"
+            )
+            val donePopScale = remember { Animatable(1f) }
+            var wasEditing by remember { mutableStateOf(isEditing) }
+            LaunchedEffect(isEditing, motion.responsiveMotion) {
+                val enteredEdit = isEditing && !wasEditing
+                wasEditing = isEditing
+                if (enteredEdit) {
+                    if (motion.responsiveMotion) {
+                        donePopScale.snapTo(0.9f)
+                        donePopScale.animateTo(
+                            targetValue = 1.12f,
+                            animationSpec = tween(durationMillis = 95, easing = FastOutSlowInEasing)
+                        )
+                        donePopScale.animateTo(
+                            targetValue = 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
                             )
                         )
+                    } else {
+                        donePopScale.snapTo(1f)
+                    }
+                } else if (!isEditing && donePopScale.value != 1f) {
+                    donePopScale.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 120, easing = FastOutSlowInEasing)
+                    )
+                }
+            }
+
+            val editShape = RoundedCornerShape(
+                topStart = editInnerCorner.coerceIn(0.dp, 21.dp),
+                bottomStart = editInnerCorner.coerceIn(0.dp, 21.dp),
+                topEnd = 21.dp,
+                bottomEnd = 21.dp
+            )
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Left button: full pill (Add widget), hidden while editing
+                AnimatedVisibility(
+                    visible = !isEditing,
+                    enter = if (motion.responsiveMotion) {
+                        fadeIn(tween(160)) +
+                            expandHorizontally(
+                                expandFrom = Alignment.End,
+                                clip = false,
+                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 620f)
+                            ) +
+                            scaleIn(
+                                initialScale = 0.72f,
+                                transformOrigin = TransformOrigin(1f, 0.5f),
+                                animationSpec = spring(dampingRatio = 0.8f, stiffness = 620f)
+                            )
+                    } else {
+                        fadeIn(tween(100))
+                    },
+                    exit = if (motion.responsiveMotion) {
+                        fadeOut(tween(110)) +
+                            shrinkHorizontally(
+                                shrinkTowards = Alignment.End,
+                                clip = false,
+                                animationSpec = tween(160, easing = FastOutSlowInEasing)
+                            ) +
+                            scaleOut(
+                                targetScale = 0.72f,
+                                transformOrigin = TransformOrigin(1f, 0.5f),
+                                animationSpec = tween(120, easing = FastOutSlowInEasing)
+                            )
+                    } else {
+                        fadeOut(tween(90))
+                    }
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .padding(end = 3.dp)
+                            .width(52.dp)
+                            .height(42.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                            .clickable(enabled = !isEditing) {
+                                haptics.tick()
+                                onOpenWidgetPicker()
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Add,
+                            contentDescription = "Add widget",
+                            tint = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                }
+
+                // Right button: split-pill when idle, pops out into a full pill (Done) while editing
+                Box(
+                    modifier = Modifier
+                        .zIndex(1f)
+                        .width(editWidth)
+                        .height(42.dp)
+                        .graphicsLayer {
+                            scaleX = donePopScale.value
+                            scaleY = donePopScale.value
+                        }
+                        .clip(editShape)
                         .background(editBg)
                         .clickable {
                             haptics.tick()
@@ -294,12 +366,30 @@ fun WidgetsScreen(
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = if (isEditing) Icons.Rounded.Check else Icons.Outlined.Edit,
-                        contentDescription = if (isEditing) "Done editing" else "Edit widgets",
-                        tint = editFg,
-                        modifier = Modifier.size(19.dp)
-                    )
+                    AnimatedContent(
+                        targetState = isEditing,
+                        transitionSpec = {
+                            if (motion.responsiveMotion) {
+                                (fadeIn(tween(140)) + scaleIn(
+                                    initialScale = 0.65f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.6f,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                )) togetherWith (fadeOut(tween(90)) + scaleOut(targetScale = 0.65f))
+                            } else {
+                                fadeIn(tween(100)) togetherWith fadeOut(tween(80))
+                            }
+                        },
+                        label = "widgetEditIcon"
+                    ) { editing ->
+                        Icon(
+                            imageVector = if (editing) Icons.Rounded.Check else Icons.Outlined.Edit,
+                            contentDescription = if (editing) "Done editing" else "Edit widgets",
+                            tint = editFg,
+                            modifier = Modifier.size(if (editing) 21.dp else 19.dp)
+                        )
+                    }
                 }
             }
         }

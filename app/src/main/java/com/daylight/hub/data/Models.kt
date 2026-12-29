@@ -14,8 +14,9 @@ enum class AppTab(val label: String) {
 enum class SettingsCategory(val title: String, val subtitle: String) {
     APPEARANCE("Appearance", "Theme, dark mode & wallpaper"),
     HOME("Home & Shortcuts", "Name, greeting, grid & layout"),
+    ICONS("App Drawer", "Icon packs, shapes, size & hidden apps"),
     DISCOVER("Discover", "Sites, grid, search engine & offline icons"),
-    ICONS("Icons & App Drawer", "Icon packs, shapes, size & hidden apps"),
+    BACKUP("Backup & Restore", "Save or restore your setup as a file"),
     SYSTEM("System & Data", "Haptics, motion & defaults")
 }
 
@@ -226,6 +227,7 @@ enum class SettingsDestination(
     NAME("Your name on device", "Change greeting name", "profile greeting user", SettingsCategory.HOME),
     GREETING_STYLE("Greeting style", "Friendly, Minimal, Warm", "text message hello", SettingsCategory.HOME),
     SHORTCUT_LAYOUT("Layout style", "Circle, Square, Minimal, Pill", "home shortcut grid", SettingsCategory.HOME),
+    HOME_ICON_SIZE("Home icon size", "Resize shortcut icons on Home", "size scale resize home shortcut", SettingsCategory.HOME),
     SHORTCUT_GRID("Shortcut grid size", "Columns and rows on Home", "3 4 5 columns rows", SettingsCategory.HOME),
     HOME_LABELS("Show labels on Home", "Toggle Home shortcut text", "label name text home", SettingsCategory.HOME),
     DISCOVER_SEARCH_ENGINE("Search engine", "Google, DuckDuckGo, Bing, Brave", "discover browser web search", SettingsCategory.DISCOVER),
@@ -237,9 +239,10 @@ enum class SettingsDestination(
     ICON_PACK("3rd-party icon pack", "ADW, Nova, Lawnchair themes", "theme icons lawnicons", SettingsCategory.ICONS),
     ICON_SHAPE("App icon shape", "Original, Squircle, Circle, Pill", "round mask shape", SettingsCategory.ICONS),
     HIDDEN_APPS("Hidden apps", "View or restore hidden apps", "hide unhide visibility privacy", SettingsCategory.ICONS),
-    WALLPAPER("Wallpaper", "Theme, System, or Photo", "background image dim scrim", SettingsCategory.APPEARANCE),
+    WALLPAPER("Wallpaper", "Theme, System, or Photo", "background image dim scrim overlay transparency", SettingsCategory.APPEARANCE),
     THEME_PALETTE("Color palette", "Material You Dynamic & presets", "color accent dynamic", SettingsCategory.APPEARANCE),
     APPEARANCE("Appearance mode", "System, Light, or Dark", "dark light night", SettingsCategory.APPEARANCE),
+    BACKUP("Backup & Restore", "Save or restore settings, icons, widgets & sites", "backup restore export import save load file", SettingsCategory.BACKUP),
     HAPTICS("Haptic feedback", "Vibration tick on taps", "touch vibrate", SettingsCategory.SYSTEM),
     MOTION("Responsive press motion", "Fast GPU button scale", "animation speed", SettingsCategory.SYSTEM),
     RESET("Restore defaults", "Reset shortcuts, widgets & Discover", "clear reset data", SettingsCategory.SYSTEM)
@@ -264,6 +267,7 @@ data class DaylightState(
     val shortcutRows: Int = 1,
     val shortcutLayoutStyle: ShortcutLayoutStyle = ShortcutLayoutStyle.CIRCLE,
     val showShortcutLabels: Boolean = true,
+    val homeIconSizeDp: Int = 62,
     val shortcuts: List<QuickActionSlot> = defaultShortcuts(),
     // Discover homepage (links & offline icons — opens in current browser, NO WebView)
     val discoverSites: List<DiscoverSite> = defaultDiscoverSites(),
@@ -316,7 +320,9 @@ data class DaylightState(
     val showIconPackSheet: Boolean = false,
     val editingWidget: LauncherWidget? = null,
     val editingShortcutSlot: Int? = null,
-    val iconPickerTargetApp: InstalledAppInfo? = null
+    val iconPickerTargetApp: InstalledAppInfo? = null,
+    val isBackupBusy: Boolean = false,
+    val backupStatusMessage: String? = null
 ) {
     val totalShortcutSlots: Int
         get() = shortcutColumns * shortcutRows
