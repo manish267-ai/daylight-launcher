@@ -106,8 +106,12 @@ import com.daylight.hub.ui.sheets.SettingsSearchSheet
 import com.daylight.hub.ui.sheets.ShortcutCustomizerSheet
 import com.daylight.hub.ui.sheets.WidgetPickerSheet
 import com.daylight.hub.ui.theme.DaylightTheme
+import com.daylight.hub.ui.theme.isColorDark
+import com.daylight.hub.ui.theme.sampleBitmapAverageColor
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class MainActivity : ComponentActivity() {
 
@@ -521,15 +525,37 @@ fun DaylightApp(
         ThemeMode.DARK -> true
     }
 
-    val activity = context as? ComponentActivity
-    LaunchedEffect(isDark) {
-        activity?.enableEdgeToEdge(
-            statusBarStyle = if (isDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-            else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-            navigationBarStyle = if (isDark) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-            else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
-        )
+    // Sample actual background color (custom image or system wallpaper) for adaptive text contrast
+    var customWallpaperColor by remember { mutableStateOf<Color?>(null) }
+    LaunchedEffect(state.customWallpaperBitmap) {
+        val bmp = state.customWallpaperBitmap
+        customWallpaperColor = if (bmp != null) {
+            withContext(Dispatchers.Default) { sampleBitmapAverageColor(bmp) }
+        } else null
     }
+    var systemWallpaperColor by remember { mutableStateOf<Color?>(null) }
+    LaunchedEffect(state.wallpaperMode, homeResetToken) {
+        if (state.wallpaperMode == WallpaperMode.SYSTEM && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+            systemWallpaperColor = withContext(Dispatchers.Default) {
+                runCatching {
+                    val wm = android.app.WallpaperManager.getInstance(context)
+                    val colors = wm.getWallpaperColors(android.app.WallpaperManager.FLAG_SYSTEM)
+                    if (colors != null) {
+                        val supportsDark = (colors.colorHints and android.app.WallpaperColors.HINT_SUPPORTS_DARK_TEXT) != 0
+                        if (supportsDark) Color(0xFFECEEEF) else Color(colors.primaryColor.toArgb())
+                    } else null
+                }.getOrNull()
+            }
+        }
+    }
+
+    val wallpaperBaseColor = when (state.wallpaperMode) {
+        WallpaperMode.CUSTOM -> customWallpaperColor
+        WallpaperMode.SYSTEM -> systemWallpaperColor
+        WallpaperMode.SOLID -> null
+    }
+
+    val activity = context as? ComponentActivity
 
     BackHandler {
         when {
@@ -547,7 +573,21 @@ fun DaylightApp(
     // Destination tab, so the footer does not flash through in-between pages
     val footerTab = tabs[pagerState.targetPage]
 
-    DaylightTheme(palette = state.themePalette, themeMode = state.themeMode) {
+    DaylightTheme(
+        palette = state.themePalette,
+        themeMode = state.themeMode,
+        wallpaperBaseColor = wallpaperBaseColor,
+        wallpaperScrimAlpha = state.wallpaperScrimAlpha
+    ) {
+        val useLightBarIcons = !isColorDark(MaterialTheme.colorScheme.onBackground)
+        LaunchedEffect(useLightBarIcons) {
+            activity?.enableEdgeToEdge(
+                statusBarStyle = if (useLightBarIcons) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+                navigationBarStyle = if (useLightBarIcons) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+            )
+        }
         ProvideMotionConfig(hapticsEnabled = state.hapticsEnabled, responsiveMotion = state.responsiveMotion) {
             Box(modifier = Modifier.fillMaxSize()) {
                 when (state.wallpaperMode) {
@@ -650,6 +690,7 @@ fun DaylightApp(
                                 onEnterEditMode = vm::enterWidgetEditMode,
                                 onExitEditMode = vm::exitWidgetEditMode,
                                 onUpdateWidgetBounds = vm::updateWidgetBounds,
+                                onCommitWidgetLayout = vm::commitWidgetLayout,
                                 onConfigureSystemWidget = onConfigureSystemWidget,
                                 onDeleteWidget = { widget ->
                                     val removed = vm.removeWidget(widget.id)

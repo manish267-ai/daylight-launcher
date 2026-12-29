@@ -3,6 +3,7 @@ package com.daylight.hub.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -73,6 +74,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.daylight.hub.data.AppIconShape
 import com.daylight.hub.data.DaylightState
 import com.daylight.hub.data.DiscoverSite
@@ -145,12 +147,13 @@ fun DiscoverScreen(
         }
     }
 
-    // Request focus strictly after user explicitly tapped the pill on the active Discover page
-    LaunchedEffect(isSearchBarActive, isPageActive) {
+    // Request focus and pre-warm the active engine's HTTPS suggestion connection strictly after explicit tap
+    LaunchedEffect(isSearchBarActive, isPageActive, state.discoverSearchEngine) {
         if (isSearchBarActive && isPageActive) {
             delay(40)
             runCatching { focusRequester.requestFocus() }
             keyboard?.show()
+            SearchSuggestionsHelper.warmUp(state.discoverSearchEngine)
         }
     }
 
@@ -159,14 +162,23 @@ fun DiscoverScreen(
         deactivateSearch(clearText = true)
     }
 
-    // Live debounced web search suggestions matching the selected search engine
+    // Fast live web search suggestions with 0ms cache hits, instant prefix filtering, and 50ms debounce
     LaunchedEffect(searchQuery, state.discoverSearchEngine, isSearchBarActive, isPageActive) {
-        if (!isPageActive || !isSearchBarActive || searchQuery.trim().length < 2) {
+        val currentQuery = searchQuery.trim()
+        if (!isPageActive || !isSearchBarActive || currentQuery.isEmpty() || currentQuery.contains("://")) {
             webSuggestions = emptyList()
             return@LaunchedEffect
         }
-        val currentQuery = searchQuery.trim()
-        delay(180)
+        val cached = SearchSuggestionsHelper.getCached(currentQuery, state.discoverSearchEngine)
+        if (cached != null) {
+            webSuggestions = cached
+            return@LaunchedEffect
+        }
+        // Keep matching suggestions visible immediately while fetching fresh server results
+        webSuggestions = webSuggestions.filter {
+            it.contains(currentQuery, ignoreCase = true) && !it.equals(currentQuery, ignoreCase = true)
+        }
+        delay(50)
         val fetched = SearchSuggestionsHelper.fetchSuggestions(currentQuery, state.discoverSearchEngine)
         if (searchQuery.trim() == currentQuery) {
             webSuggestions = fetched
@@ -222,10 +234,9 @@ fun DiscoverScreen(
                 indication = null,
                 onClick = { deactivateSearch(clearText = false) }
             )
-            .verticalScroll(rememberScrollState())
             .statusBarsPadding()
             .padding(horizontal = 24.dp)
-            .padding(top = 18.dp, bottom = 24.dp)
+            .padding(top = 18.dp)
     ) {
         // Clean permanent heading (no subtitle underneath, matching Widgets & Settings)
         Row(
@@ -386,11 +397,16 @@ fun DiscoverScreen(
 
         // Box layers the floating suggestions card OVER the saved websites grid so the
         // underlying layout NEVER shifts down or jumps while typing or dismissing!
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+        ) {
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = if (state.showDiscoverSearchBar) 30.dp else 0.dp)
+                    .fillMaxSize()
+                    .verticalScroll(rememberScrollState())
+                    .padding(top = if (state.showDiscoverSearchBar) 30.dp else 0.dp, bottom = 24.dp)
             ) {
                 if (state.discoverSites.isEmpty()) {
                     ExpressiveSurfaceCard(
@@ -436,9 +452,7 @@ fun DiscoverScreen(
                 } else {
                     val totalItems = state.discoverSites.size
                     val rowCount = (totalItems + cols - 1) / cols
-                    val iconBackingBg = MaterialTheme.colorScheme.surfaceContainerHigh.let {
-                        if (hasWallpaper) it.copy(alpha = 0.88f) else it
-                    }
+                    val iconBackingBg = MaterialTheme.colorScheme.surfaceContainerHigh
 
                     Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
                         for (r in 0 until rowCount) {
@@ -491,11 +505,12 @@ fun DiscoverScreen(
                 searchQuery.trim().isNotEmpty()
             androidx.compose.animation.AnimatedVisibility(
                 visible = showSuggestions,
-                enter = fadeIn(),
-                exit = fadeOut(),
+                enter = fadeIn(tween(durationMillis = 90)),
+                exit = fadeOut(tween(durationMillis = 80)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp)
+                    .zIndex(10f)
             ) {
                 val trimmed = searchQuery.trim()
                 Surface(
@@ -505,7 +520,11 @@ fun DiscoverScreen(
                     shadowElevation = 6.dp,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(vertical = 6.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .verticalScroll(rememberScrollState())
+                            .padding(vertical = 6.dp)
+                    ) {
                         var needsDivider = false
 
                         if (isUrlQuery) {

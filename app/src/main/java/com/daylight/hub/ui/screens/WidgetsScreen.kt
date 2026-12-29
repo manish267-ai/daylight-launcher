@@ -9,12 +9,24 @@ import android.os.Bundle
 import android.util.SizeF
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -55,13 +67,17 @@ import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -75,8 +91,13 @@ import androidx.compose.ui.zIndex
 import com.daylight.hub.data.DaylightState
 import com.daylight.hub.data.LauncherWidget
 import com.daylight.hub.ui.components.ExpressivePillButton
+import com.daylight.hub.ui.components.LocalMotionConfig
 import com.daylight.hub.ui.components.LongPressAppWidgetHostView
 import com.daylight.hub.ui.components.rememberExpressiveHaptics
+import com.daylight.hub.ui.solveWidgetLayout
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.launch
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 private const val WIDGET_GRID_COLUMNS = 4
@@ -111,6 +132,14 @@ private fun applyWidgetHostSize(hostView: AppWidgetHostView, widthDp: Int, heigh
     }
 }
 
+private data class WidgetGridTarget(
+    val widgetId: String,
+    val cellX: Int,
+    val cellY: Int,
+    val spanX: Int,
+    val spanY: Int
+)
+
 // Frameless Widgets Page on a fixed 4-column, infinite-row INVISIBLE grid.
 // Zero background containers behind widgets, zero visible grid lines during normal use,
 // and scrolling stops cleanly right after the last widget!
@@ -123,24 +152,42 @@ fun WidgetsScreen(
     onEnterEditMode: () -> Unit,
     onExitEditMode: () -> Unit,
     onUpdateWidgetBounds: (widgetId: String, cellX: Int, cellY: Int, spanX: Int, spanY: Int) -> Unit,
+    onCommitWidgetLayout: (List<LauncherWidget>) -> Unit,
     onConfigureSystemWidget: (appWidgetId: Int, info: AppWidgetProviderInfo) -> Unit,
     onDeleteWidget: (LauncherWidget) -> Unit,
     onOpenDiscover: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberExpressiveHaptics()
+    val motion = LocalMotionConfig.current
     val isEditing = state.isEditingWidgets
     var selectedWidgetId by remember { mutableStateOf<String?>(null) }
+    var activeGhostTarget by remember { mutableStateOf<WidgetGridTarget?>(null) }
+    var previewWidgets by remember { mutableStateOf<List<LauncherWidget>?>(null) }
+    var dragOriginWidgets by remember { mutableStateOf<List<LauncherWidget>?>(null) }
+    var activeInteractionWidgetId by remember { mutableStateOf<String?>(null) }
+    val scrollState = rememberScrollState()
+
+    fun clearPreviewState() {
+        activeGhostTarget = null
+        previewWidgets = null
+        dragOriginWidgets = null
+        activeInteractionWidgetId = null
+    }
 
     LaunchedEffect(isEditing) {
-        if (!isEditing) selectedWidgetId = null
-        else if (selectedWidgetId == null) selectedWidgetId = state.widgets.firstOrNull()?.id
+        if (!isEditing) {
+            selectedWidgetId = null
+            clearPreviewState()
+        }
     }
 
     val cols = WIDGET_GRID_COLUMNS
-    val maxWidgetBottom = state.widgets.maxOfOrNull { it.cellY + it.spanY } ?: 0
+    val displayWidgets = if (isEditing) (previewWidgets ?: state.widgets) else state.widgets
+    val displayWidgetMap = remember(displayWidgets) { displayWidgets.associateBy { it.id } }
+    val maxWidgetBottom = displayWidgets.maxOfOrNull { it.cellY + it.spanY } ?: 0
     // In normal mode: exact height up to the last widget (stops scrolling cleanly at the last widget).
-    // In edit mode: show extra buffer rows underneath so users can freely drag/resize downward infinitely!
+    // In edit mode: show extra buffer rows underneath so users can freely drag/resize downward without clipping.
     val visibleRows = if (isEditing) {
         maxOf(maxWidgetBottom + 3, 5)
     } else {
@@ -151,9 +198,8 @@ fun WidgetsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .then(if (isEditing) Modifier else Modifier.verticalScroll(rememberScrollState()))
             .statusBarsPadding()
-            .padding(top = 18.dp, bottom = 18.dp)
+            .padding(top = 18.dp)
     ) {
         // Header row keeps consistent horizontal breathing room
         Row(
@@ -181,6 +227,7 @@ fun WidgetsScreen(
                         leadingIcon = Icons.Rounded.Check,
                         onClick = {
                             selectedWidgetId = null
+                            clearPreviewState()
                             onExitEditMode()
                         },
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
@@ -249,22 +296,27 @@ fun WidgetsScreen(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .weight(1f)
+                    .verticalScroll(scrollState)
                     .padding(horizontal = 12.dp)
-                    .then(if (isEditing) Modifier.weight(1f).verticalScroll(rememberScrollState()) else Modifier)
+                    .padding(bottom = 18.dp)
             ) {
                 val cellWidth = ((maxWidth - cellGap * (cols - 1)) / cols).coerceAtLeast(48.dp)
                 val cellHeight = cellWidth.coerceIn(72.dp, 102.dp)
                 val gridTotalHeight = cellHeight * visibleRows + cellGap * (visibleRows - 1)
                 val cellStepXPx = with(density) { (cellWidth + cellGap).toPx() }
                 val cellStepYPx = with(density) { (cellHeight + cellGap).toPx() }
+                val gridWidthPx = with(density) { maxWidth.toPx() }
+                val gridHeightPx = with(density) { gridTotalHeight.toPx() }
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(gridTotalHeight)
                 ) {
-                    // Invisible during normal use; subtle guide cells appear ONLY while editing!
-                    if (isEditing) {
+                    // Keep the grid fully invisible in both normal and editing modes;
+                    // mount invisible tap-to-move cell targets only while a widget is selected.
+                    if (isEditing && selectedWidgetId != null) {
                         for (r in 0 until visibleRows) {
                             for (c in 0 until cols) {
                                 val cellX = (cellWidth + cellGap) * c
@@ -274,29 +326,82 @@ fun WidgetsScreen(
                                         .offset(x = cellX, y = cellY)
                                         .width(cellWidth)
                                         .height(cellHeight)
-                                        .clip(RoundedCornerShape(14.dp))
-                                        .border(
-                                            width = 1.dp,
-                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f),
-                                            shape = RoundedCornerShape(14.dp)
-                                        )
-                                        .clickable {
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
                                             val selId = selectedWidgetId ?: return@clickable
                                             val sel = state.widgets.find { it.id == selId } ?: return@clickable
                                             val clampedSpanX = sel.spanX.coerceIn(1, cols)
                                             val targetX = c.coerceIn(0, cols - clampedSpanX)
-                                            haptics.tick()
-                                            onUpdateWidgetBounds(sel.id, targetX, r, clampedSpanX, sel.spanY)
+                                            if (targetX != sel.cellX || r != sel.cellY) {
+                                                val solved = solveWidgetLayout(
+                                                    originalWidgets = state.widgets,
+                                                    activeWidgetId = sel.id,
+                                                    targetCellX = targetX,
+                                                    targetCellY = r,
+                                                    targetSpanX = clampedSpanX,
+                                                    targetSpanY = sel.spanY,
+                                                    cols = cols
+                                                )
+                                                if (solved != null && solved != state.widgets) {
+                                                    haptics.tick()
+                                                    onCommitWidgetLayout(solved)
+                                                }
+                                            }
                                         }
                                 )
                             }
                         }
                     }
 
+                    // Subtle snap-target preview showing where the dragged/resized widget will land
+                    val ghost = if (isEditing) activeGhostTarget else null
+                    androidx.compose.animation.AnimatedVisibility(
+                        visible = ghost != null,
+                        enter = fadeIn(tween(durationMillis = 120)),
+                        exit = fadeOut(tween(durationMillis = 120)),
+                        modifier = Modifier.zIndex(0.5f)
+                    ) {
+                        val lastGhost = remember { mutableStateOf(ghost) }
+                        if (ghost != null) lastGhost.value = ghost
+                        val g = lastGhost.value
+                        if (g != null) {
+                            val ghostSpec = if (motion.responsiveMotion) {
+                                spring<Dp>(dampingRatio = 0.92f, stiffness = 560f)
+                            } else {
+                                tween<Dp>(durationMillis = 140, easing = FastOutSlowInEasing)
+                            }
+                            val gx by animateDpAsState((cellWidth + cellGap) * g.cellX, ghostSpec, label = "ghostX")
+                            val gy by animateDpAsState((cellHeight + cellGap) * g.cellY, ghostSpec, label = "ghostY")
+                            val gw by animateDpAsState(cellWidth * g.spanX + cellGap * (g.spanX - 1), ghostSpec, label = "ghostW")
+                            val gh by animateDpAsState(cellHeight * g.spanY + cellGap * (g.spanY - 1), ghostSpec, label = "ghostH")
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = gx, y = gy)
+                                    .width(gw)
+                                    .height(gh)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.22f))
+                                    .border(
+                                        width = 1.5.dp,
+                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                        shape = RoundedCornerShape(16.dp)
+                                    )
+                            )
+                        }
+                    }
+
                     state.widgets.forEach { widget ->
                         key(widget.id) {
+                            val itemWidget = when {
+                                isEditing && activeInteractionWidgetId == widget.id ->
+                                    dragOriginWidgets?.find { it.id == widget.id } ?: widget
+                                isEditing -> displayWidgetMap[widget.id] ?: widget
+                                else -> widget
+                            }
                             GridWidgetItem(
-                                widget = widget,
+                                widget = itemWidget,
                                 state = state,
                                 cols = cols,
                                 cellWidth = cellWidth,
@@ -304,21 +409,67 @@ fun WidgetsScreen(
                                 cellGap = cellGap,
                                 cellStepXPx = cellStepXPx,
                                 cellStepYPx = cellStepYPx,
+                                gridWidthPx = gridWidthPx,
+                                gridHeightPx = gridHeightPx,
                                 isEditing = isEditing,
                                 isSelected = isEditing && selectedWidgetId == widget.id,
                                 appWidgetHost = appWidgetHost,
                                 appWidgetManager = appWidgetManager,
                                 onSelect = { selectedWidgetId = widget.id },
+                                onDeselect = {
+                                    if (selectedWidgetId == widget.id) selectedWidgetId = null
+                                    if (activeInteractionWidgetId == widget.id || activeGhostTarget?.widgetId == widget.id) {
+                                        clearPreviewState()
+                                    }
+                                },
                                 onLongPress = {
-                                    selectedWidgetId = widget.id
                                     if (!isEditing) onEnterEditMode()
                                 },
-                                onBoundsChanged = { newX, newY, newW, newH ->
-                                    onUpdateWidgetBounds(widget.id, newX, newY, newW, newH)
+                                onLiveTargetChanged = { target ->
+                                    if (target != null) {
+                                        val origin = dragOriginWidgets ?: state.widgets.also { dragOriginWidgets = it }
+                                        activeInteractionWidgetId = target.widgetId
+                                        val solved = solveWidgetLayout(
+                                            originalWidgets = origin,
+                                            activeWidgetId = target.widgetId,
+                                            targetCellX = target.cellX,
+                                            targetCellY = target.cellY,
+                                            targetSpanX = target.spanX,
+                                            targetSpanY = target.spanY,
+                                            cols = cols
+                                        )
+                                        if (solved != null) {
+                                            previewWidgets = solved
+                                            activeGhostTarget = target
+                                        } else {
+                                            previewWidgets = origin
+                                            activeGhostTarget = null
+                                        }
+                                    } else if (activeInteractionWidgetId == widget.id) {
+                                        clearPreviewState()
+                                    }
+                                },
+                                onCommitTarget = { target ->
+                                    val origin = dragOriginWidgets ?: state.widgets
+                                    val solved = solveWidgetLayout(
+                                        originalWidgets = origin,
+                                        activeWidgetId = target.widgetId,
+                                        targetCellX = target.cellX,
+                                        targetCellY = target.cellY,
+                                        targetSpanX = target.spanX,
+                                        targetSpanY = target.spanY,
+                                        cols = cols
+                                    )
+                                    clearPreviewState()
+                                    if (solved != null && solved != origin) {
+                                        haptics.confirm()
+                                        onCommitWidgetLayout(solved)
+                                    }
                                 },
                                 onConfigureSystemWidget = onConfigureSystemWidget,
                                 onDelete = {
                                     if (selectedWidgetId == widget.id) selectedWidgetId = null
+                                    clearPreviewState()
                                     onDeleteWidget(widget)
                                 },
                                 onOpenDiscover = onOpenDiscover
@@ -342,18 +493,25 @@ private fun GridWidgetItem(
     cellGap: Dp,
     cellStepXPx: Float,
     cellStepYPx: Float,
+    gridWidthPx: Float,
+    gridHeightPx: Float,
     isEditing: Boolean,
     isSelected: Boolean,
     appWidgetHost: AppWidgetHost?,
     appWidgetManager: AppWidgetManager?,
     onSelect: () -> Unit,
+    onDeselect: () -> Unit,
     onLongPress: () -> Unit,
-    onBoundsChanged: (cellX: Int, cellY: Int, spanX: Int, spanY: Int) -> Unit,
+    onLiveTargetChanged: (WidgetGridTarget?) -> Unit,
+    onCommitTarget: (WidgetGridTarget) -> Unit,
     onConfigureSystemWidget: (appWidgetId: Int, info: AppWidgetProviderInfo) -> Unit,
     onDelete: () -> Unit,
     onOpenDiscover: () -> Unit
 ) {
     val context = LocalContext.current
+    val density = LocalDensity.current
+    val motion = LocalMotionConfig.current
+    val scope = rememberCoroutineScope()
     val haptics = rememberExpressiveHaptics()
 
     val info = remember(widget.appWidgetId, appWidgetManager) {
@@ -393,6 +551,8 @@ private fun GridWidgetItem(
     var resizeDy by remember(widget.id) { mutableFloatStateOf(0f) }
     var isDraggingMove by remember(widget.id) { mutableStateOf(false) }
     var isResizing by remember(widget.id) { mutableStateOf(false) }
+    var overlayCoords by remember(widget.id) { mutableStateOf<LayoutCoordinates?>(null) }
+    var resizeHandleCoords by remember(widget.id) { mutableStateOf<LayoutCoordinates?>(null) }
 
     val baseSpanX = widget.spanX.coerceIn(1, cols)
     val baseSpanY = widget.spanY.coerceAtLeast(1)
@@ -418,81 +578,156 @@ private fun GridWidgetItem(
         (baseCellY + (dragY / cellStepYPx).roundToInt()).coerceAtLeast(0)
     } else baseCellY
 
-    val xDp = (cellWidth + cellGap) * liveCellX
-    val yDp = (cellHeight + cellGap) * liveCellY
-    val widthDp = cellWidth * liveSpanX + cellGap * (liveSpanX - 1)
-    val heightDp = cellHeight * liveSpanY + cellGap * (liveSpanY - 1)
+    // Ensure interaction states clear cleanly if deselected or edit mode exits
+    val currentOnLiveTargetChanged by rememberUpdatedState(onLiveTargetChanged)
+    LaunchedEffect(isEditing, isSelected) {
+        if (!isEditing || !isSelected) {
+            isDraggingMove = false
+            isResizing = false
+            dragX = 0f
+            dragY = 0f
+            resizeDx = 0f
+            resizeDy = 0f
+            currentOnLiveTargetChanged(null)
+        }
+    }
+
+    LaunchedEffect(isEditing, isSelected, isDraggingMove, isResizing, liveCellX, liveCellY, liveSpanX, liveSpanY) {
+        if (isEditing && isSelected && (isDraggingMove || isResizing)) {
+            currentOnLiveTargetChanged(
+                WidgetGridTarget(widget.id, liveCellX, liveCellY, liveSpanX, liveSpanY)
+            )
+        } else {
+            currentOnLiveTargetChanged(null)
+        }
+    }
+
+    val baseXPx = with(density) { ((cellWidth + cellGap) * baseCellX).toPx() }
+    val baseYPx = with(density) { ((cellHeight + cellGap) * baseCellY).toPx() }
+    val targetWidthDp = cellWidth * liveSpanX + cellGap * (liveSpanX - 1)
+    val targetHeightDp = cellHeight * liveSpanY + cellGap * (liveSpanY - 1)
+    val baseWidthPx = with(density) { (cellWidth * baseSpanX + cellGap * (baseSpanX - 1)).toPx() }
+    val baseHeightPx = with(density) { (cellHeight * baseSpanY + cellGap * (baseSpanY - 1)).toPx() }
+
+    // Smooth non-bouncy GPU translation for moving and repositioning widgets
+    val posX = remember(widget.id) { Animatable(baseXPx) }
+    val posY = remember(widget.id) { Animatable(baseYPx) }
+    val lastMetrics = remember(widget.id) { floatArrayOf(0f, 0f, 0f) } // initialized, stepX, stepY
+
+    LaunchedEffect(baseXPx, baseYPx, cellStepXPx, cellStepYPx, isDraggingMove, motion.responsiveMotion) {
+        val initialized = lastMetrics[0] == 1f
+        val metricsChanged = lastMetrics[1] != cellStepXPx || lastMetrics[2] != cellStepYPx
+        lastMetrics[0] = 1f
+        lastMetrics[1] = cellStepXPx
+        lastMetrics[2] = cellStepYPx
+        if (!initialized || (metricsChanged && !isDraggingMove)) {
+            posX.snapTo(baseXPx)
+            posY.snapTo(baseYPx)
+        } else if (!isDraggingMove) {
+            val moveSpec = if (motion.responsiveMotion) {
+                spring<Float>(dampingRatio = 0.92f, stiffness = 480f)
+            } else {
+                tween<Float>(durationMillis = 160, easing = FastOutSlowInEasing)
+            }
+            launch { posX.animateTo(baseXPx, moveSpec) }
+            launch { posY.animateTo(baseYPx, moveSpec) }
+        }
+    }
+
+    val sizeSpec = if (motion.responsiveMotion) {
+        spring<Dp>(dampingRatio = 0.92f, stiffness = 540f)
+    } else {
+        tween<Dp>(durationMillis = 160, easing = FastOutSlowInEasing)
+    }
+    val animatedWidthDp by animateDpAsState(targetValue = targetWidthDp, animationSpec = sizeSpec, label = "widgetWidth")
+    val animatedHeightDp by animateDpAsState(targetValue = targetHeightDp, animationSpec = sizeSpec, label = "widgetHeight")
+
+    // Subtle pickup/release feedback (no heavy shadows, no excessive scale, no bounce)
+    val pickupScale by animateFloatAsState(
+        targetValue = when {
+            isDraggingMove -> 1.022f
+            isResizing -> 1.012f
+            else -> 1f
+        },
+        animationSpec = if (motion.responsiveMotion) {
+            spring(dampingRatio = 0.9f, stiffness = 620f)
+        } else {
+            tween(durationMillis = 110)
+        },
+        label = "widgetPickupScale"
+    )
+    val pickupAlpha by animateFloatAsState(
+        targetValue = when {
+            isDraggingMove -> 0.94f
+            isResizing -> 0.96f
+            else -> 1f
+        },
+        animationSpec = tween(durationMillis = if (motion.responsiveMotion) 140 else 90),
+        label = "widgetPickupAlpha"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            isEditing && isSelected -> MaterialTheme.colorScheme.primary
+            isEditing -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)
+            else -> Color.Transparent
+        },
+        animationSpec = tween(durationMillis = 150),
+        label = "widgetBorderColor"
+    )
+
+    // Latest refs for long-lived gesture coroutines
+    val currentOnDeselect by rememberUpdatedState(onDeselect)
+    val currentBaseCellX by rememberUpdatedState(baseCellX)
+    val currentBaseCellY by rememberUpdatedState(baseCellY)
+    val currentBaseSpanX by rememberUpdatedState(baseSpanX)
+    val currentBaseSpanY by rememberUpdatedState(baseSpanY)
+    val currentBaseXPx by rememberUpdatedState(baseXPx)
+    val currentBaseYPx by rememberUpdatedState(baseYPx)
+    val currentCellStepXPx by rememberUpdatedState(cellStepXPx)
+    val currentCellStepYPx by rememberUpdatedState(cellStepYPx)
+    val currentMaxXPosPx by rememberUpdatedState((gridWidthPx - baseWidthPx).coerceAtLeast(0f))
+    val currentMaxYPosPx by rememberUpdatedState((gridHeightPx - baseHeightPx).coerceAtLeast(0f))
+    val currentMinAllowedSpanX by rememberUpdatedState(minAllowedSpanX)
+    val currentMaxAllowedSpanX by rememberUpdatedState(maxAllowedSpanX)
+    val currentMinAllowedSpanY by rememberUpdatedState(minAllowedSpanY)
+    val currentMaxAllowedSpanY by rememberUpdatedState(maxAllowedSpanY)
+    val currentOnCommitTarget by rememberUpdatedState(onCommitTarget)
 
     Box(
         modifier = Modifier
-            .offset(x = xDp, y = yDp)
-            .width(widthDp)
-            .height(heightDp)
-            .zIndex(if (isDraggingMove || isResizing || isSelected) 10f else 1f)
+            .zIndex(if (isDraggingMove || isResizing) 12f else if (isSelected) 6f else 1f)
+            .graphicsLayer {
+                translationX = if (isDraggingMove) baseXPx + dragX else posX.value
+                translationY = if (isDraggingMove) baseYPx + dragY else posY.value
+                scaleX = pickupScale
+                scaleY = pickupScale
+                alpha = pickupAlpha
+            }
+            .width(animatedWidthDp)
+            .height(animatedHeightDp)
             .then(
-                if (isEditing && isSelected) {
+                if (isEditing) {
                     Modifier.border(
-                        width = 2.dp,
-                        color = MaterialTheme.colorScheme.primary,
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                } else if (isEditing) {
-                    Modifier.border(
-                        width = 1.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+                        width = if (isSelected) 2.dp else 1.dp,
+                        color = borderColor,
                         shape = RoundedCornerShape(16.dp)
                     )
                 } else Modifier
             )
-            .combinedClickable(
-                onClick = {
-                    if (isEditing) {
-                        haptics.tick()
-                        onSelect()
-                    } else if (widget.appWidgetId == -1) {
-                        haptics.tick()
-                        onOpenDiscover()
-                    }
-                },
-                onLongClick = {
-                    haptics.longPress()
-                    onLongPress()
-                }
-            )
             .then(
-                if (isEditing) {
-                    Modifier.pointerInput(widget.id, baseCellX, baseCellY, baseSpanX, baseSpanY, cellStepXPx, cellStepYPx) {
-                        detectDragGestures(
-                            onDragStart = {
-                                onSelect()
-                                isDraggingMove = true
-                                dragX = 0f
-                                dragY = 0f
+                if (!isEditing) {
+                    Modifier.combinedClickable(
+                        onClick = {
+                            if (widget.appWidgetId == -1) {
                                 haptics.tick()
-                            },
-                            onDrag = { change, amount ->
-                                change.consume()
-                                dragX += amount.x
-                                dragY += amount.y
-                            },
-                            onDragEnd = {
-                                val nextX = if (cellStepXPx > 1f) (baseCellX + (dragX / cellStepXPx).roundToInt()).coerceIn(0, cols - baseSpanX) else baseCellX
-                                val nextY = if (cellStepYPx > 1f) (baseCellY + (dragY / cellStepYPx).roundToInt()).coerceAtLeast(0) else baseCellY
-                                isDraggingMove = false
-                                dragX = 0f
-                                dragY = 0f
-                                if (nextX != baseCellX || nextY != baseCellY) {
-                                    haptics.confirm()
-                                    onBoundsChanged(nextX, nextY, baseSpanX, baseSpanY)
-                                }
-                            },
-                            onDragCancel = {
-                                isDraggingMove = false
-                                dragX = 0f
-                                dragY = 0f
+                                onOpenDiscover()
                             }
-                        )
-                    }
+                        },
+                        onLongClick = {
+                            haptics.longPress()
+                            onLongPress()
+                        }
+                    )
                 } else Modifier
             )
     ) {
@@ -500,8 +735,9 @@ private fun GridWidgetItem(
         if (widget.appWidgetId != -1 && appWidgetHost != null && appWidgetManager != null) {
             if (info != null) {
                 val innerInset = WIDGET_BORDER_INSET
-                val wInt = (widthDp - innerInset * 2).value.toInt().coerceAtLeast(36)
-                val hInt = (heightDp - innerInset * 2).value.toInt().coerceAtLeast(36)
+                // Use target snapped dimensions so updateAppWidgetSize runs once per cell change, not per animation frame
+                val wInt = (targetWidthDp - innerInset * 2).value.toInt().coerceAtLeast(36)
+                val hInt = (targetHeightDp - innerInset * 2).value.toInt().coerceAtLeast(36)
                 val currentOnLongPress by rememberUpdatedState(onLongPress)
                 AndroidView(
                     modifier = Modifier
@@ -627,53 +863,171 @@ private fun GridWidgetItem(
             }
         }
 
-        // Transparent touch-intercept layer ONLY in Edit Mode so widgets don't swallow drag/select taps!
+        // Touch-intercept layer ONLY in Edit Mode so widgets never swallow taps/scrolls.
+        // - Unselected widgets: tap-only (NO drag detector), so vertical scrolling passes right through!
+        // - Selected widget: clean tap deselects; drag moves using root-space deltas (zero feedback jitter).
         if (isEditing) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Transparent)
-                    .clickable {
-                        haptics.tick()
-                        onSelect()
-                    }
+                    .onGloballyPositioned { overlayCoords = it }
+                    .then(
+                        if (!isSelected) {
+                            Modifier.clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                haptics.tick()
+                                onSelect()
+                            }
+                        } else {
+                            Modifier.pointerInput(widget.id) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = true)
+                                    val startCoords = overlayCoords
+                                    val startRoot = startCoords?.takeIf { it.isAttached }?.localToRoot(down.position)
+                                    var dragged = false
+                                    var latestDragX = 0f
+                                    var latestDragY = 0f
+                                    val originCellX = currentBaseCellX
+                                    val originCellY = currentBaseCellY
+                                    val originSpanX = currentBaseSpanX
+                                    val originSpanY = currentBaseSpanY
+                                    val originPxX = currentBaseXPx
+                                    val originPxY = currentBaseYPx
+                                    val stepX = currentCellStepXPx
+                                    val stepY = currentCellStepYPx
+                                    val slop = viewConfiguration.touchSlop
+
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!change.pressed) {
+                                            if (dragged) {
+                                                val nextX = if (stepX > 1f) {
+                                                    (originCellX + (latestDragX / stepX).roundToInt()).coerceIn(0, cols - originSpanX)
+                                                } else originCellX
+                                                val nextY = if (stepY > 1f) {
+                                                    (originCellY + (latestDragY / stepY).roundToInt()).coerceAtLeast(0)
+                                                } else originCellY
+                                                val dropPxX = originPxX + latestDragX
+                                                val dropPxY = originPxY + latestDragY
+                                                scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                                    posX.snapTo(dropPxX)
+                                                    posY.snapTo(dropPxY)
+                                                }
+                                                dragged = false
+                                                isDraggingMove = false
+                                                dragX = 0f
+                                                dragY = 0f
+                                                if (nextX != originCellX || nextY != originCellY) {
+                                                    currentOnCommitTarget(
+                                                        WidgetGridTarget(widget.id, nextX, nextY, originSpanX, originSpanY)
+                                                    )
+                                                } else {
+                                                    currentOnLiveTargetChanged(null)
+                                                }
+                                                change.consume()
+                                            } else if (!change.isConsumed) {
+                                                haptics.tick()
+                                                currentOnDeselect()
+                                            }
+                                            break
+                                        }
+
+                                        if (change.isConsumed && !dragged) {
+                                            break
+                                        }
+
+                                        val currentCoords = overlayCoords
+                                        val currRoot = if (startRoot != null && currentCoords != null && currentCoords.isAttached) {
+                                            currentCoords.localToRoot(change.position)
+                                        } else null
+                                        val dx = if (currRoot != null && startRoot != null) currRoot.x - startRoot.x else 0f
+                                        val dy = if (currRoot != null && startRoot != null) currRoot.y - startRoot.y else 0f
+
+                                        if (!dragged && hypot(dx, dy) > slop) {
+                                            dragged = true
+                                            isDraggingMove = true
+                                            haptics.tick()
+                                        }
+
+                                        if (dragged) {
+                                            val minDx = -originPxX
+                                            val maxDx = (currentMaxXPosPx - originPxX).coerceAtLeast(minDx)
+                                            val minDy = -originPxY
+                                            val maxDy = (currentMaxYPosPx - originPxY).coerceAtLeast(minDy)
+                                            latestDragX = dx.coerceIn(minDx, maxDx)
+                                            latestDragY = dy.coerceIn(minDy, maxDy)
+                                            dragX = latestDragX
+                                            dragY = latestDragY
+                                            change.consume()
+                                        }
+                                    }
+
+                                    if (dragged) {
+                                        val cancelPxX = originPxX + latestDragX
+                                        val cancelPxY = originPxY + latestDragY
+                                        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                                            posX.snapTo(cancelPxX)
+                                            posY.snapTo(cancelPxY)
+                                        }
+                                        isDraggingMove = false
+                                        dragX = 0f
+                                        dragY = 0f
+                                        currentOnLiveTargetChanged(null)
+                                    }
+                                }
+                            }
+                        }
+                    )
             )
         }
 
-        // Edit Mode controls when selected
-        if (isEditing && isSelected) {
-            val isTightCell = liveSpanX == 1
-            val isTinyCell = liveSpanX == 1 && liveSpanY == 1
-            val btnSize = if (isTightCell) 24.dp else 28.dp
-            val btnIconSize = if (isTightCell) 13.dp else 15.dp
+        // Selection badges and controls
+        val isTightCell = liveSpanX == 1
+        val isTinyCell = liveSpanX == 1 && liveSpanY == 1
+        val btnSize = if (isTightCell) 24.dp else 28.dp
+        val btnIconSize = if (isTightCell) 13.dp else 15.dp
 
-            // Compact size badge (e.g. "2×2", "4×2"); hidden on 1×1 so action icons have breathing room
-            if (!isTinyCell) {
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(if (isTightCell) 4.dp else 6.dp)
-                ) {
-                    Text(
-                        text = "${liveSpanX}×${liveSpanY}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = if (isTightCell) 9.5.sp else 10.5.sp
-                        ),
-                        modifier = Modifier.padding(horizontal = if (isTightCell) 6.dp else 8.dp, vertical = 2.dp)
-                    )
-                }
+        // Compact size badge (e.g. "2×2", "4×2"); hidden on 1×1 so action icons have breathing room
+        AnimatedVisibility(
+            visible = isEditing && isSelected && !isTinyCell,
+            enter = fadeIn(tween(durationMillis = 130)),
+            exit = fadeOut(tween(durationMillis = 100)),
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .zIndex(2f)
+        ) {
+            Surface(
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+                modifier = Modifier.padding(if (isTightCell) 4.dp else 6.dp)
+            ) {
+                Text(
+                    text = "${liveSpanX}×${liveSpanY}",
+                    style = MaterialTheme.typography.labelSmall.copy(
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = if (isTightCell) 9.5.sp else 10.5.sp
+                    ),
+                    modifier = Modifier.padding(horizontal = if (isTightCell) 6.dp else 8.dp, vertical = 2.dp)
+                )
             }
+        }
 
-            // Top-right actions:
-            // Show app-native widget settings icon ONLY if the widget provider actually has configurable settings!
+        // Top-right actions:
+        // Show app-native widget settings icon ONLY if the widget provider actually has configurable settings!
+        AnimatedVisibility(
+            visible = isEditing && isSelected && !isDraggingMove && !isResizing,
+            enter = fadeIn(tween(durationMillis = 130)),
+            exit = fadeOut(tween(durationMillis = 100)),
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .zIndex(2f)
+        ) {
             Row(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(if (isTightCell) 3.dp else 4.dp),
+                modifier = Modifier.padding(if (isTightCell) 3.dp else 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(if (isTightCell) 3.dp else 4.dp)
             ) {
                 if (hasAppSettings && info != null) {
@@ -715,64 +1069,94 @@ private fun GridWidgetItem(
                     )
                 }
             }
+        }
 
-            // Draggable bottom-right corner handle for resizing (only shown if provider allows resizing!)
-            if (resizeConstraints.canResizeHorizontal || resizeConstraints.canResizeVertical) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomEnd)
-                        .padding(if (isTightCell) 3.dp else 4.dp)
-                        .size(if (isTightCell) 26.dp else 30.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .pointerInput(
-                            widget.id, baseCellX, baseCellY, baseSpanX, baseSpanY,
-                            cellStepXPx, cellStepYPx, minAllowedSpanX, maxAllowedSpanX,
-                            minAllowedSpanY, maxAllowedSpanY, resizeConstraints
-                        ) {
-                            detectDragGestures(
-                                onDragStart = {
-                                    isResizing = true
-                                    resizeDx = 0f
-                                    resizeDy = 0f
-                                    haptics.tick()
-                                },
-                                onDrag = { change, amount ->
-                                    change.consume()
-                                    if (resizeConstraints.canResizeHorizontal) resizeDx += amount.x
-                                    if (resizeConstraints.canResizeVertical) resizeDy += amount.y
-                                },
-                                onDragEnd = {
-                                    val nextW = if (resizeConstraints.canResizeHorizontal && cellStepXPx > 1f) {
-                                        (baseSpanX + (resizeDx / cellStepXPx).roundToInt()).coerceIn(minAllowedSpanX, maxAllowedSpanX)
-                                    } else baseSpanX
-                                    val nextH = if (resizeConstraints.canResizeVertical && cellStepYPx > 1f) {
-                                        (baseSpanY + (resizeDy / cellStepYPx).roundToInt()).coerceIn(minAllowedSpanY, maxAllowedSpanY)
-                                    } else baseSpanY
-                                    isResizing = false
-                                    resizeDx = 0f
-                                    resizeDy = 0f
-                                    if (nextW != baseSpanX || nextH != baseSpanY) {
-                                        haptics.confirm()
-                                        onBoundsChanged(baseCellX, baseCellY, nextW, nextH)
-                                    }
-                                },
-                                onDragCancel = {
-                                    isResizing = false
-                                    resizeDx = 0f
-                                    resizeDy = 0f
+        // Draggable bottom-right corner handle for resizing (only shown if provider allows resizing!)
+        AnimatedVisibility(
+            visible = isEditing && isSelected && !isDraggingMove &&
+                (resizeConstraints.canResizeHorizontal || resizeConstraints.canResizeVertical),
+            enter = fadeIn(tween(durationMillis = 130)),
+            exit = fadeOut(tween(durationMillis = 100)),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .zIndex(2f)
+        ) {
+            Box(
+                modifier = Modifier
+                    .padding(if (isTightCell) 3.dp else 4.dp)
+                    .size(if (isTightCell) 26.dp else 30.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary)
+                    .onGloballyPositioned { resizeHandleCoords = it }
+                    .pointerInput(widget.id, resizeConstraints) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = true)
+                            down.consume()
+                            val startCoords = resizeHandleCoords
+                            val startRoot = startCoords?.takeIf { it.isAttached }?.localToRoot(down.position)
+                            val originCellX = currentBaseCellX
+                            val originCellY = currentBaseCellY
+                            val originSpanX = currentBaseSpanX
+                            val originSpanY = currentBaseSpanY
+                            val minW = currentMinAllowedSpanX
+                            val maxW = currentMaxAllowedSpanX
+                            val minH = currentMinAllowedSpanY
+                            val maxH = currentMaxAllowedSpanY
+                            val stepX = currentCellStepXPx
+                            val stepY = currentCellStepYPx
+                            var latestDx = 0f
+                            var latestDy = 0f
+
+                            isResizing = true
+                            resizeDx = 0f
+                            resizeDy = 0f
+                            haptics.tick()
+
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                change.consume()
+                                if (!change.pressed) break
+
+                                val currentCoords = resizeHandleCoords
+                                val currRoot = if (startRoot != null && currentCoords != null && currentCoords.isAttached) {
+                                    currentCoords.localToRoot(change.position)
+                                } else null
+                                if (currRoot != null && startRoot != null) {
+                                    latestDx = if (resizeConstraints.canResizeHorizontal) currRoot.x - startRoot.x else 0f
+                                    latestDy = if (resizeConstraints.canResizeVertical) currRoot.y - startRoot.y else 0f
+                                    resizeDx = latestDx
+                                    resizeDy = latestDy
                                 }
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.OpenInFull,
-                        contentDescription = "Drag to resize widget",
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(15.dp)
-                    )
-                }
+                            }
+
+                            val nextW = if (resizeConstraints.canResizeHorizontal && stepX > 1f) {
+                                (originSpanX + (latestDx / stepX).roundToInt()).coerceIn(minW, maxW)
+                            } else originSpanX
+                            val nextH = if (resizeConstraints.canResizeVertical && stepY > 1f) {
+                                (originSpanY + (latestDy / stepY).roundToInt()).coerceIn(minH, maxH)
+                            } else originSpanY
+
+                            isResizing = false
+                            resizeDx = 0f
+                            resizeDy = 0f
+                            if (nextW != originSpanX || nextH != originSpanY) {
+                                currentOnCommitTarget(
+                                    WidgetGridTarget(widget.id, originCellX, originCellY, nextW, nextH)
+                                )
+                            } else {
+                                currentOnLiveTargetChanged(null)
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.OpenInFull,
+                    contentDescription = "Drag to resize widget",
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(15.dp)
+                )
             }
         }
     }

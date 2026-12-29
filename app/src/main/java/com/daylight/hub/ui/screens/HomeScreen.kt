@@ -200,13 +200,11 @@ fun HomeScreen(
         modifier = modifier
             .fillMaxSize()
             .then(if (isEditing) Modifier else Modifier.nestedScroll(swipeUpConnection))
-            .verticalScroll(scrollState)
             .statusBarsPadding()
             .padding(horizontal = 24.dp)
-            .padding(top = topPadding, bottom = 28.dp),
-        verticalArrangement = arrangement
+            .padding(top = topPadding)
     ) {
-        // Edit Mode Toolbar (appears cleanly when long-pressing any shortcut)
+        // Edit Mode Toolbar (pinned at top when long-pressing any shortcut)
         AnimatedVisibility(
             visible = isEditing,
             enter = fadeIn() + expandVertically(),
@@ -287,11 +285,7 @@ fun HomeScreen(
             }
         }
 
-        if (!isEditing) {
-            Spacer(modifier = Modifier.weight(0.55f, fill = true))
-        }
-
-        // Clean calm Greeting Header (tap to edit name on device)
+        // Fixed Greeting Header (tap to edit name on device, stays pinned while scrolling, no separator line)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -329,7 +323,19 @@ fun HomeScreen(
             )
         }
 
-        Spacer(modifier = Modifier.height(if (isEditing) 18.dp else 52.dp))
+        Spacer(modifier = Modifier.height(if (isEditing) 18.dp else 20.dp))
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .verticalScroll(scrollState)
+                .padding(bottom = 28.dp),
+            verticalArrangement = arrangement
+        ) {
+            if (!isEditing) {
+                Spacer(modifier = Modifier.weight(0.45f, fill = true))
+            }
 
         // Unified Customizable Shortcut Grid with Drag-to-Rearrange Edit Mode
         val cols = state.shortcutColumns
@@ -359,12 +365,11 @@ fun HomeScreen(
                         val slot = shortcutMap[slotIndex] ?: QuickActionSlot(slotIndex, QuickActionType.EMPTY, "Add")
                         val isActiveToggle = isShortcutToggleActive(slot.type, state.deviceStatus)
 
-                        val (rawBg, fg) = when {
+                        val (bg, fg) = when {
                             slot.isEmpty -> extra.toggleInactiveBg to MaterialTheme.colorScheme.onSurfaceVariant
                             isActiveToggle -> extra.toggleActiveBg to extra.toggleActiveIcon
                             else -> extra.toggleInactiveBg to extra.toggleInactiveIcon
                         }
-                        val displayBg = if (hasWallpaper && !isActiveToggle && !slot.isEmpty) rawBg.copy(alpha = 0.88f) else rawBg
                         val appIconBmp = if (slot.type == QuickActionType.CUSTOM_APP && slot.customPackage != null) {
                             state.priorityIconMap[slot.customPackage] ?: appMap[slot.customPackage]?.iconBitmap
                         } else null
@@ -419,7 +424,6 @@ fun HomeScreen(
                                 .graphicsLayer {
                                     scaleX = lift
                                     scaleY = lift
-                                    alpha = if (isBeingDragged) 0.92f else 1f
                                 }
                                 .then(
                                     if (isEditing && !slot.isEmpty) {
@@ -489,7 +493,7 @@ fun HomeScreen(
                             ShortcutTile(
                                 label = labelText,
                                 icon = quickActionIcon(slot.type, state.deviceStatus),
-                                containerColor = displayBg,
+                                containerColor = bg,
                                 contentColor = fg,
                                 layoutStyle = state.shortcutLayoutStyle,
                                 showLabel = state.showShortcutLabels,
@@ -546,6 +550,7 @@ fun HomeScreen(
             )
         } else {
             Spacer(modifier = Modifier.weight(0.45f, fill = true))
+        }
         }
     }
 }

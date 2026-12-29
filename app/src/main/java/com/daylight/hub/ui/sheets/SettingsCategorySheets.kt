@@ -142,20 +142,32 @@ fun SettingsCategorySheet(
     var showResetDialog by remember { mutableStateOf(false) }
     var showResetSitesDialog by remember { mutableStateOf(false) }
 
-    DaylightSheetOverlay(onDismissRequest = onDismiss, maxHeightFraction = 0.88f) { _ ->
+    val scrollState = rememberScrollState()
+    DaylightSheetOverlay(
+        onDismissRequest = onDismiss,
+        maxHeightFraction = 0.88f,
+        isContentAtTop = { !scrollState.canScrollBackward }
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 22.dp)
-                .padding(bottom = 26.dp)
         ) {
             Text(
                 text = category.title,
                 style = MaterialTheme.typography.headlineMedium,
                 color = MaterialTheme.colorScheme.onSurface
             )
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(scrollState)
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 26.dp)
+        ) {
 
             when (category) {
                 SettingsCategory.APPEARANCE -> {
@@ -654,7 +666,14 @@ fun IconPickerSheet(
         else drawableNames.filter { it.contains(query, ignoreCase = true) }.take(180)
     }
 
-    DaylightSheetOverlay(onDismissRequest = onDismiss, fillHeightFraction = 0.84f) { _ ->
+    val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    DaylightSheetOverlay(
+        onDismissRequest = onDismiss,
+        fillHeightFraction = 0.84f,
+        isContentAtTop = {
+            availablePacks.isEmpty() || isLoading || filteredNames.isEmpty() || !gridState.canScrollBackward
+        }
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -740,6 +759,7 @@ fun IconPickerSheet(
                     val activePack = selectedPack ?: return@Column
                     val previewCache = remember(activePack) { android.util.LruCache<String, ImageBitmap>(180) }
                     LazyVerticalGrid(
+                        state = gridState,
                         columns = GridCells.Fixed(4),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),

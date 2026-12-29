@@ -37,8 +37,198 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.sign
 
 private const val FIXED_WIDGET_COLUMNS = 4
+
+private fun rectsOverlap(
+    aX: Int, aY: Int, aW: Int, aH: Int,
+    bX: Int, bY: Int, bW: Int, bH: Int
+): Boolean = aX < bX + bW && aX + aW > bX && aY < bY + bH && aY + aH > bY
+
+internal fun isValidWidgetLayout(
+    widgets: List<LauncherWidget>,
+    cols: Int = FIXED_WIDGET_COLUMNS,
+    maxRows: Int = 256
+): Boolean {
+    for (i in widgets.indices) {
+        val a = widgets[i]
+        if (a.spanX < 1 || a.spanX > cols || a.spanY < 1 || a.spanY > 12) return false
+        if (a.cellX < 0 || a.cellX + a.spanX > cols) return false
+        if (a.cellY < 0 || a.cellY + a.spanY > maxRows) return false
+        for (j in i + 1 until widgets.size) {
+            val b = widgets[j]
+            if (rectsOverlap(a.cellX, a.cellY, a.spanX, a.spanY, b.cellX, b.cellY, b.spanX, b.spanY)) {
+                return false
+            }
+        }
+    }
+    return true
+}
+
+/**
+ * Pure, deterministic, overlap-free layout solver for live widget rearrangement previews.
+ * Always solves relative to [originalWidgets] so dragging across a neighbor and continuing
+ * smoothly restores that neighbor to its original spot.
+ *
+ * Returns null if no valid overlap-free arrangement fits within grid bounds.
+ */
+internal fun solveWidgetLayout(
+    originalWidgets: List<LauncherWidget>,
+    activeWidgetId: String,
+    targetCellX: Int,
+    targetCellY: Int,
+    targetSpanX: Int,
+    targetSpanY: Int,
+    cols: Int = FIXED_WIDGET_COLUMNS
+): List<LauncherWidget>? {
+    val activeOrig = originalWidgets.find { it.id == activeWidgetId } ?: return null
+    val tw = targetSpanX.coerceIn(1, cols)
+    val th = targetSpanY.coerceIn(1, 12)
+    val tx = targetCellX.coerceIn(0, (cols - tw).coerceAtLeast(0))
+    val ty = targetCellY.coerceAtLeast(0)
+
+    val origBottom = originalWidgets.maxOfOrNull { it.cellY + it.spanY } ?: 0
+    val maxRows = maxOf(origBottom + th + 16, ty + th + 12, 48)
+    if (ty + th > maxRows) return null
+
+    val activePlaced = activeOrig.copy(cellX = tx, cellY = ty, spanX = tw, spanY = th)
+    val others = originalWidgets.filter { it.id != activeWidgetId }
+
+    // Fast path: if active widget doesn't collide with any neighbor and neighbors are valid, keep everyone still.
+    val fastPath = originalWidgets.map { if (it.id == activeWidgetId) activePlaced else it }
+    if (isValidWidgetLayout(fastPath, cols, maxRows)) {
+        return fastPath
+    }
+
+    val dragDirX = (tx + tw / 2f) - (activeOrig.cellX + activeOrig.spanX / 2f)
+    val dragDirY = (ty + th / 2f) - (activeOrig.cellY + activeOrig.spanY / 2f)
+
+    fun overlapsAny(list: List<LauncherWidget>, x: Int, y: Int, w: Int, h: Int): Boolean =
+        list.any { rectsOverlap(x, y, w, h, it.cellX, it.cellY, it.spanX, it.spanY) }
+
+    fun layoutCost(candidate: List<LauncherWidget>): Float {
+        val byOrig = originalWidgets.associateBy { it.id }
+        var total = 0f
+        for (w in candidate) {
+            if (w.id == activeWidgetId) continue
+            val orig = byOrig[w.id] ?: continue
+            val dist = abs(w.cellX - orig.cellX) + abs(w.cellY - orig.cellY)
+            if (dist > 0) total += dist + 0.5f
+        }
+        return total
+    }
+
+    fun restoreOrder(placed: List<LauncherWidget>): List<LauncherWidget> {
+        val byId = placed.associateBy { it.id }
+        return originalWidgets.mapNotNull { byId[it.id] }
+    }
+
+    // Strategy A: Keep unaffected widgets anchored; shift only colliding widgets to nearest open space.
+    fun solveMinimalNearest(): List<LauncherWidget>? {
+        val placed = mutableListOf(activePlaced)
+        val displaced = mutableListOf<LauncherWidget>()
+        for (w in others.sortedWith(compareBy({ it.cellY }, { it.cellX }))) {
+            val sx = w.spanX.coerceIn(1, cols)
+            val sy = w.spanY.coerceIn(1, 12)
+            val cx = w.cellX.coerceIn(0, (cols - sx).coerceAtLeast(0))
+            val cy = w.cellY.coerceAtLeast(0)
+            val normalized = w.copy(cellX = cx, cellY = cy, spanX = sx, spanY = sy)
+            if (!overlapsAny(placed, cx, cy, sx, sy)) {
+                placed.add(normalized)
+            } else {
+                displaced.add(normalized)
+            }
+        }
+
+        val targetCx = tx + tw / 2f
+        val targetCy = ty + th / 2f
+        val orderedDisplaced = displaced.sortedBy {
+            abs((it.cellX + it.spanX / 2f) - targetCx) + abs((it.cellY + it.spanY / 2f) - targetCy)
+        }
+
+        for (w in orderedDisplaced) {
+            var bestX = -1
+            var bestY = -1
+            var bestScore = Float.MAX_VALUE
+            val maxCol = (cols - w.spanX).coerceAtLeast(0)
+            val maxRow = (maxRows - w.spanY).coerceAtLeast(0)
+            val searchLimitRow = minOf(maxRow, maxOf(ty + th + 10, w.cellY + w.spanY + 10, origBottom + 6))
+
+            for (cy in 0..searchLimitRow) {
+                for (cx in 0..maxCol) {
+                    if (overlapsAny(placed, cx, cy, w.spanX, w.spanY)) continue
+                    val dx = cx - w.cellX
+                    val dy = cy - w.cellY
+                    var score = abs(dx) * 1.12f + abs(dy) + cy * 0.01f
+                    // Prefer pushing opposite to the drag direction (clean swaps into vacated space)
+                    if (dragDirY != 0f && dy.sign.toFloat() == (-dragDirY).sign) score -= 0.45f
+                    if (dragDirX != 0f && dx.sign.toFloat() == (-dragDirX).sign) score -= 0.35f
+                    if (rectsOverlap(cx, cy, w.spanX, w.spanY, activeOrig.cellX, activeOrig.cellY, activeOrig.spanX, activeOrig.spanY)) {
+                        score -= 0.25f
+                    }
+                    if (score < bestScore) {
+                        bestScore = score
+                        bestX = cx
+                        bestY = cy
+                    }
+                }
+            }
+            if (bestX < 0 || bestY < 0) return null
+            placed.add(w.copy(cellX = bestX, cellY = bestY))
+        }
+
+        val ordered = restoreOrder(placed)
+        return ordered.takeIf { it.size == originalWidgets.size && isValidWidgetLayout(it, cols, maxRows) }
+    }
+
+    // Strategy B: Cascade vertical push-down preserving column alignment whenever possible.
+    fun solveCascadePush(): List<LauncherWidget>? {
+        val placed = mutableListOf(activePlaced)
+        val sortedOthers = others.sortedWith(compareBy({ it.cellY }, { it.cellX }))
+        for (w in sortedOthers) {
+            val sx = w.spanX.coerceIn(1, cols)
+            val sy = w.spanY.coerceIn(1, 12)
+            val cx = w.cellX.coerceIn(0, (cols - sx).coerceAtLeast(0))
+            val maxRow = (maxRows - sy).coerceAtLeast(0)
+            var foundY = -1
+            for (tryY in w.cellY.coerceAtLeast(0)..maxRow) {
+                if (!overlapsAny(placed, cx, tryY, sx, sy)) {
+                    foundY = tryY
+                    break
+                }
+            }
+            if (foundY >= 0) {
+                placed.add(w.copy(cellX = cx, cellY = foundY, spanX = sx, spanY = sy))
+            } else {
+                var placedAlt = false
+                val maxCol = (cols - sx).coerceAtLeast(0)
+                outer@ for (tryY in 0..maxRow) {
+                    for (tryX in 0..maxCol) {
+                        if (!overlapsAny(placed, tryX, tryY, sx, sy)) {
+                            placed.add(w.copy(cellX = tryX, cellY = tryY, spanX = sx, spanY = sy))
+                            placedAlt = true
+                            break@outer
+                        }
+                    }
+                }
+                if (!placedAlt) return null
+            }
+        }
+        val ordered = restoreOrder(placed)
+        return ordered.takeIf { it.size == originalWidgets.size && isValidWidgetLayout(it, cols, maxRows) }
+    }
+
+    val candidateA = solveMinimalNearest()
+    val candidateB = solveCascadePush()
+    return when {
+        candidateA != null && candidateB != null ->
+            if (layoutCost(candidateA) <= layoutCost(candidateB)) candidateA else candidateB
+        candidateA != null -> candidateA
+        else -> candidateB
+    }
+}
 
 class DaylightViewModel(application: Application) : AndroidViewModel(application) {
     val repository = PreferencesRepository(application.applicationContext)
@@ -572,6 +762,29 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
             repository.saveWidgets(updated)
             if (neededRows != current.widgetGridRows) repository.saveWidgetGridSize(cols, neededRows)
             current.copy(widgets = updated, widgetGridColumns = cols, widgetGridRows = neededRows)
+        }
+    }
+
+    fun commitWidgetLayout(updatedWidgets: List<LauncherWidget>) {
+        _state.update { current ->
+            val cols = FIXED_WIDGET_COLUMNS
+            val sanitized = updatedWidgets.map { w ->
+                val sx = w.spanX.coerceIn(1, cols)
+                val sy = w.spanY.coerceIn(1, 12)
+                val cx = w.cellX.coerceIn(0, (cols - sx).coerceAtLeast(0))
+                val cy = w.cellY.coerceAtLeast(0)
+                val sizeEnum = when {
+                    sy <= 1 -> WidgetSize.COMPACT
+                    sy >= 3 -> WidgetSize.LARGE
+                    else -> WidgetSize.MEDIUM
+                }
+                w.copy(cellX = cx, cellY = cy, spanX = sx, spanY = sy, size = sizeEnum)
+            }
+            if (!isValidWidgetLayout(sanitized, cols)) return@update current
+            val neededRows = maxOf(1, sanitized.maxOfOrNull { it.cellY + it.spanY } ?: 0)
+            repository.saveWidgets(sanitized)
+            if (neededRows != current.widgetGridRows) repository.saveWidgetGridSize(cols, neededRows)
+            current.copy(widgets = sanitized, widgetGridColumns = cols, widgetGridRows = neededRows)
         }
     }
 

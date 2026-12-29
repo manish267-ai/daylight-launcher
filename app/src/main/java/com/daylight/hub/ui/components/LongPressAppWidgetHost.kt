@@ -76,6 +76,10 @@ class LongPressAppWidgetHostView(context: Context) : AppWidgetHostView(context) 
         if (dispatchingSyntheticCancel) return false
         if (blockWidgetTouches) {
             cancelPendingLongPress()
+            if (longPressTriggered) {
+                longPressTriggered = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
             return true
         }
 
@@ -113,6 +117,10 @@ class LongPressAppWidgetHostView(context: Context) : AppWidgetHostView(context) 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (blockWidgetTouches) {
             cancelPendingLongPress()
+            if (longPressTriggered) {
+                longPressTriggered = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
             return true
         }
         when (event.actionMasked) {

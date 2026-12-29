@@ -65,19 +65,28 @@ fun SettingsScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .statusBarsPadding()
-            .padding(horizontal = 22.dp)
-            .padding(top = 18.dp, bottom = 24.dp)
+            .padding(top = 18.dp)
     ) {
-        // Clean title ONLY — no little subtitle underneath
+        // Fixed title pinned cleanly in place while scrolling (no separator line)
         Text(
             text = "Settings",
             style = MaterialTheme.typography.displayMedium.copy(fontSize = 32.sp),
-            color = MaterialTheme.colorScheme.onBackground
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp)
+                .padding(bottom = 16.dp)
         )
 
-        Spacer(modifier = Modifier.height(20.dp))
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 22.dp)
+                .padding(top = 4.dp, bottom = 24.dp)
+        ) {
 
         // Compact Default Launcher Status Card
         ExpressiveSurfaceCard(
@@ -193,6 +202,7 @@ fun SettingsScreen(
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
             modifier = Modifier.align(Alignment.CenterHorizontally)
         )
+        }
     }
 }
 

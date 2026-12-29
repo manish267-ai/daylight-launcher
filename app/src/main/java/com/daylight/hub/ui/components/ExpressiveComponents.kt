@@ -342,12 +342,12 @@ fun ShortcutTile(
     )
 
     val animatedContainerColor by animateColorAsState(
-        targetValue = if (isEmptySlot) containerColor.copy(alpha = 0.45f) else containerColor,
+        targetValue = containerColor,
         animationSpec = tween(durationMillis = 180),
         label = "shortcutBg"
     )
     val animatedContentColor by animateColorAsState(
-        targetValue = if (isEmptySlot) contentColor.copy(alpha = 0.55f) else contentColor,
+        targetValue = contentColor,
         animationSpec = tween(durationMillis = 180),
         label = "shortcutFg"
     )
@@ -485,7 +485,7 @@ fun ShortcutTile(
                     fontWeight = FontWeight.Medium,
                     fontSize = 11.5.sp
                 ),
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (isEmptySlot) 0.55f else 1f),
+                color = if (isEmptySlot) animatedContentColor else MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center

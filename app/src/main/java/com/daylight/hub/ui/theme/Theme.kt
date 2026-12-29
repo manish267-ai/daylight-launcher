@@ -1,5 +1,6 @@
 package com.daylight.hub.ui.theme
 
+import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,6 +16,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
@@ -390,10 +394,87 @@ private val DaylightShapes = Shapes(
     extraLarge = RoundedCornerShape(32.dp)
 )
 
+private val AdaptiveLightText = Color(0xFFF6F4F1)
+private val AdaptiveDarkText = Color(0xFF1B1917)
+
+private fun contrastRatio(a: Color, b: Color): Float {
+    val la = a.luminance()
+    val lb = b.luminance()
+    return (maxOf(la, lb) + 0.05f) / (minOf(la, lb) + 0.05f)
+}
+
+/**
+ * Returns [preferred] if it already meets WCAG AA 4.5:1 contrast on [background];
+ * otherwise picks whichever of light or dark text has higher contrast.
+ */
+fun adaptiveContentColor(
+    background: Color,
+    preferred: Color? = null,
+    lightFallback: Color = AdaptiveLightText,
+    darkFallback: Color = AdaptiveDarkText
+): Color {
+    if (preferred != null && contrastRatio(preferred, background) >= 4.5f) {
+        return preferred
+    }
+    return if (contrastRatio(lightFallback, background) >= contrastRatio(darkFallback, background)) {
+        lightFallback
+    } else {
+        darkFallback
+    }
+}
+
+fun isColorDark(background: Color): Boolean =
+    contrastRatio(AdaptiveLightText, background) >= contrastRatio(AdaptiveDarkText, background)
+
+fun compositeOver(foreground: Color, background: Color, alpha: Float): Color {
+    val a = alpha.coerceIn(0f, 1f)
+    val inv = 1f - a
+    return Color(
+        red = foreground.red * a + background.red * inv,
+        green = foreground.green * a + background.green * inv,
+        blue = foreground.blue * a + background.blue * inv,
+        alpha = 1f
+    )
+}
+
+fun sampleBitmapAverageColor(imageBitmap: ImageBitmap?): Color? {
+    if (imageBitmap == null) return null
+    return runCatching {
+        val raw = imageBitmap.asAndroidBitmap()
+        val software = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && raw.config == Bitmap.Config.HARDWARE) {
+            raw.copy(Bitmap.Config.ARGB_8888, false)
+        } else {
+            raw
+        } ?: return@runCatching null
+        val scaled = Bitmap.createScaledBitmap(software, 12, 12, true)
+        var rSum = 0L
+        var gSum = 0L
+        var bSum = 0L
+        val count = scaled.width * scaled.height
+        val pixels = IntArray(count)
+        scaled.getPixels(pixels, 0, scaled.width, 0, 0, scaled.width, scaled.height)
+        for (px in pixels) {
+            rSum += (px shr 16) and 0xFF
+            gSum += (px shr 8) and 0xFF
+            bSum += px and 0xFF
+        }
+        if (scaled !== software) scaled.recycle()
+        if (software !== raw) software.recycle()
+        Color(
+            red = (rSum / count.toFloat()) / 255f,
+            green = (gSum / count.toFloat()) / 255f,
+            blue = (bSum / count.toFloat()) / 255f,
+            alpha = 1f
+        )
+    }.getOrNull()
+}
+
 @Composable
 fun DaylightTheme(
     palette: ThemePalette,
     themeMode: ThemeMode,
+    wallpaperBaseColor: Color? = null,
+    wallpaperScrimAlpha: Float = 0f,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
@@ -406,7 +487,7 @@ fun DaylightTheme(
 
     val isDynamicActive = palette == ThemePalette.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
 
-    val colorScheme: ColorScheme = when (palette) {
+    val baseScheme: ColorScheme = when (palette) {
         ThemePalette.DYNAMIC -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -421,8 +502,25 @@ fun DaylightTheme(
         ThemePalette.LAVENDER -> if (darkTheme) lavenderDark() else lavenderLight()
     }
 
-    // Properly harmonize EVERY icon & container tint with dynamic Material You tokens!
-    val extraColors = if (isDynamicActive) {
+    // Automatically compute high-contrast text color against the actual rendered background
+    // (including custom/system wallpaper blended with the active scrim).
+    val effectiveBg = if (wallpaperBaseColor != null) {
+        val scrim = if (darkTheme) Color.Black else baseScheme.background
+        compositeOver(scrim, wallpaperBaseColor, wallpaperScrimAlpha)
+    } else {
+        baseScheme.background
+    }
+    val colorScheme = baseScheme.copy(
+        onBackground = adaptiveContentColor(effectiveBg, preferred = baseScheme.onBackground),
+        onSurface = adaptiveContentColor(baseScheme.surface, preferred = baseScheme.onSurface),
+        onPrimary = adaptiveContentColor(baseScheme.primary, preferred = baseScheme.onPrimary),
+        onPrimaryContainer = adaptiveContentColor(baseScheme.primaryContainer, preferred = baseScheme.onPrimaryContainer),
+        onSecondaryContainer = adaptiveContentColor(baseScheme.secondaryContainer, preferred = baseScheme.onSecondaryContainer),
+        onTertiaryContainer = adaptiveContentColor(baseScheme.tertiaryContainer, preferred = baseScheme.onTertiaryContainer)
+    )
+
+    // Properly harmonize EVERY icon & container tint with dynamic Material You tokens + contrast checks!
+    val rawExtra = if (isDynamicActive) {
         DaylightExtraColors(
             actionNeutralBg = colorScheme.surfaceContainerHigh,
             actionNeutralIcon = colorScheme.onSurface,
@@ -492,6 +590,17 @@ fun DaylightTheme(
             cloudColor = Color(0xFFD3DCE6)
         )
     }
+
+    val extraColors = rawExtra.copy(
+        actionNeutralIcon = adaptiveContentColor(rawExtra.actionNeutralBg, preferred = rawExtra.actionNeutralIcon),
+        actionRoseIcon = adaptiveContentColor(rawExtra.actionRoseBg, preferred = rawExtra.actionRoseIcon),
+        actionMintIcon = adaptiveContentColor(rawExtra.actionMintBg, preferred = rawExtra.actionMintIcon),
+        actionStoneIcon = adaptiveContentColor(rawExtra.actionStoneBg, preferred = rawExtra.actionStoneIcon),
+        navIconActive = adaptiveContentColor(rawExtra.navIndicatorBg, preferred = rawExtra.navIconActive),
+        navIconInactive = adaptiveContentColor(rawExtra.navBarBg, preferred = rawExtra.navIconInactive),
+        toggleActiveIcon = adaptiveContentColor(rawExtra.toggleActiveBg, preferred = rawExtra.toggleActiveIcon),
+        toggleInactiveIcon = adaptiveContentColor(rawExtra.toggleInactiveBg, preferred = rawExtra.toggleInactiveIcon)
+    )
 
     CompositionLocalProvider(LocalDaylightColors provides extraColors) {
         MaterialTheme(
