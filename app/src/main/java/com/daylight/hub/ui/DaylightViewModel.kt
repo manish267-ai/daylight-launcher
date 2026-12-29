@@ -611,23 +611,6 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun addShortcutRow() {
-        val current = _state.value
-        if (current.shortcutRows < 4) setShortcutGrid(current.shortcutColumns, current.shortcutRows + 1)
-    }
-
-    fun removeShortcutRow() {
-        val current = _state.value
-        if (current.shortcutRows > 1) {
-            val newRows = current.shortcutRows - 1
-            val maxSlots = current.shortcutColumns * newRows
-            val trimmed = current.shortcuts.filter { it.slotIndex < maxSlots }
-            repository.saveShortcuts(trimmed)
-            repository.saveShortcutGrid(current.shortcutColumns, newRows)
-            _state.update { it.copy(shortcutRows = newRows, shortcuts = trimmed) }
-        }
-    }
-
     fun openShortcutEditor(slotIndex: Int) = _state.update { it.copy(editingShortcutSlot = slotIndex) }
     fun dismissShortcutEditor() = _state.update { it.copy(editingShortcutSlot = null) }
 

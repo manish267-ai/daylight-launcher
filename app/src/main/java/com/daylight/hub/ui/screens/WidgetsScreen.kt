@@ -217,46 +217,88 @@ fun WidgetsScreen(
                 overflow = TextOverflow.Ellipsis
             )
 
+            val addBg by animateColorAsState(
+                targetValue = if (isEditing) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.primary,
+                animationSpec = tween(durationMillis = 150),
+                label = "widgetAddBg"
+            )
+            val addFg by animateColorAsState(
+                targetValue = if (isEditing) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimary,
+                animationSpec = tween(durationMillis = 150),
+                label = "widgetAddFg"
+            )
+            val editBg by animateColorAsState(
+                targetValue = if (isEditing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                animationSpec = tween(durationMillis = 150),
+                label = "widgetEditBg"
+            )
+            val editFg by animateColorAsState(
+                targetValue = if (isEditing) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                animationSpec = tween(durationMillis = 150),
+                label = "widgetEditFg"
+            )
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                if (isEditing) {
-                    ExpressivePillButton(
-                        text = "Done",
-                        leadingIcon = Icons.Rounded.Check,
-                        onClick = {
-                            selectedWidgetId = null
-                            clearPreviewState()
-                            onExitEditMode()
-                        },
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
-                    )
-                } else {
-                    IconButton(
-                        onClick = {
+                // Left button: full pill (Add widget)
+                Box(
+                    modifier = Modifier
+                        .width(52.dp)
+                        .height(42.dp)
+                        .clip(CircleShape)
+                        .background(addBg)
+                        .clickable {
                             haptics.tick()
-                            onEnterEditMode()
+                            if (isEditing) {
+                                selectedWidgetId = null
+                                clearPreviewState()
+                                onExitEditMode()
+                            }
+                            onOpenWidgetPicker()
                         },
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.78f))
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Edit,
-                            contentDescription = "Edit widgets",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(19.dp)
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Add,
+                        contentDescription = "Add widget",
+                        tint = addFg,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+
+                // Right button: rounded inner corners + pill outer corners (Edit / Done)
+                Box(
+                    modifier = Modifier
+                        .width(52.dp)
+                        .height(42.dp)
+                        .clip(
+                            RoundedCornerShape(
+                                topStart = 10.dp,
+                                bottomStart = 10.dp,
+                                topEnd = 21.dp,
+                                bottomEnd = 21.dp
+                            )
                         )
-                    }
-                    ExpressivePillButton(
-                        text = "Add",
-                        leadingIcon = Icons.Rounded.Add,
-                        onClick = onOpenWidgetPicker,
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                        .background(editBg)
+                        .clickable {
+                            haptics.tick()
+                            if (isEditing) {
+                                selectedWidgetId = null
+                                clearPreviewState()
+                                onExitEditMode()
+                            } else {
+                                onEnterEditMode()
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = if (isEditing) Icons.Rounded.Check else Icons.Outlined.Edit,
+                        contentDescription = if (isEditing) "Done editing" else "Edit widgets",
+                        tint = editFg,
+                        modifier = Modifier.size(19.dp)
                     )
                 }
             }

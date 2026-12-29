@@ -677,9 +677,7 @@ fun DaylightApp(
                                 onExitEditMode = vm::exitShortcutEditMode,
                                 onEditSlot = vm::openShortcutEditor,
                                 onRemoveSlot = vm::removeShortcut,
-                                onSwapSlots = vm::swapShortcuts,
-                                onAddRow = vm::addShortcutRow,
-                                onRemoveRow = vm::removeShortcutRow
+                                onSwapSlots = vm::swapShortcuts
                             )
 
                             AppTab.WIDGETS -> WidgetsScreen(

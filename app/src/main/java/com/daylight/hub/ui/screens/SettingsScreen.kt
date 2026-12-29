@@ -197,7 +197,7 @@ fun SettingsScreen(
         Spacer(modifier = Modifier.height(22.dp))
 
         Text(
-            text = "Daylight v9.5",
+            text = "Daylight v9.6",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
             modifier = Modifier.align(Alignment.CenterHorizontally)

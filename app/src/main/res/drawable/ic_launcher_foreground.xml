@@ -3,4 +3,17 @@
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
-    android:viewportHeight="108" />
+    android:viewportHeight="108">
+    <!-- Warm sun rising behind gentle cloud pill -->
+    <path
+        android:fillColor="#E9B949"
+        android:pathData="M54,48m-15,0a15,15 0,1 1,30 0a15,15 0,1 1,-30 0" />
+    <!-- Soft rounded warm-white cloud -->
+    <path
+        android:fillColor="#FCFBF8"
+        android:pathData="M34,64 C28,64 25,59 27,54 C29,49 35,48 39,50 C42,43 52,41 59,45 C64,48 66,52 67,54 C72,53 77,57 77,62 C77,67 72,71 66,71 L35,71 C30,71 27,68 27,64 Z" />
+    <!-- Subtle horizon dot accent -->
+    <path
+        android:fillColor="#7B5E3F"
+        android:pathData="M43,78 L65,78 A2.5,2.5 0 0 1 65,83 L43,83 A2.5,2.5 0 0 1 43,78 Z" />
+</vector>

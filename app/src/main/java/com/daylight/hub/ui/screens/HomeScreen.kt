@@ -93,13 +93,10 @@ fun HomeScreen(
     onEditSlot: (Int) -> Unit,
     onRemoveSlot: (Int) -> Unit,
     onSwapSlots: (Int, Int) -> Unit,
-    onAddRow: () -> Unit,
-    onRemoveRow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val extra = LocalDaylightColors.current
     val haptics = rememberExpressiveHaptics()
-    val hasWallpaper = state.wallpaperMode != WallpaperMode.SOLID
     val isEditing = state.isEditingShortcuts
 
     val appMap = remember(state.installedApps) {
@@ -114,6 +111,14 @@ fun HomeScreen(
     var draggingSlot by remember { mutableStateOf<Int?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var hoveredTargetSlot by remember { mutableStateOf<Int?>(null) }
+
+    androidx.compose.runtime.LaunchedEffect(isEditing) {
+        if (!isEditing) {
+            draggingSlot = null
+            hoveredTargetSlot = null
+            dragOffset = Offset.Zero
+        }
+    }
 
     // 1:1 finger-tracking swipe-up gesture to pull up the App Drawer smoothly
     val latestOnDragDelta = androidx.compose.runtime.rememberUpdatedState(onDrawerDragDelta)
@@ -199,91 +204,21 @@ fun HomeScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .then(if (isEditing) Modifier else Modifier.nestedScroll(swipeUpConnection))
+            .then(
+                if (isEditing) {
+                    Modifier.clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = onExitEditMode
+                    )
+                } else {
+                    Modifier.nestedScroll(swipeUpConnection)
+                }
+            )
             .statusBarsPadding()
             .padding(horizontal = 24.dp)
             .padding(top = topPadding)
     ) {
-        // Edit Mode Toolbar (pinned at top when long-pressing any shortcut)
-        AnimatedVisibility(
-            visible = isEditing,
-            enter = fadeIn() + expandVertically(),
-            exit = fadeOut() + shrinkVertically()
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 16.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (hasWallpaper) 0.92f else 1f))
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "Edit Shortcuts",
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(start = 4.dp)
-                )
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    if (state.shortcutRows > 1) {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                                .clickable {
-                                    haptics.tick()
-                                    onRemoveRow()
-                                }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Remove,
-                                contentDescription = "Remove row",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                    if (state.shortcutRows < 4) {
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                                .clickable {
-                                    haptics.tick()
-                                    onAddRow()
-                                }
-                                .padding(horizontal = 10.dp, vertical = 7.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Add row",
-                                tint = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-                    ExpressivePillButton(
-                        text = "Done",
-                        leadingIcon = Icons.Rounded.Check,
-                        onClick = {
-                            draggingSlot = null
-                            hoveredTargetSlot = null
-                            dragOffset = Offset.Zero
-                            onExitEditMode()
-                        },
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
-                    )
-                }
-            }
-        }
 
         // Fixed Greeting Header (tap to edit name on device, stays pinned while scrolling, no separator line)
         Column(
@@ -539,16 +474,7 @@ fun HomeScreen(
             }
         }
 
-        if (isEditing) {
-            Spacer(modifier = Modifier.height(18.dp))
-            Text(
-                text = "Drag icons to rearrange • Tap to change • × to remove • + / − rows",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.68f),
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
-            )
-        } else {
+        if (!isEditing) {
             Spacer(modifier = Modifier.weight(0.45f, fill = true))
         }
         }

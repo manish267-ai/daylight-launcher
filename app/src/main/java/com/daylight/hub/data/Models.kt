@@ -340,15 +340,4 @@ fun defaultDiscoverSites(): List<DiscoverSite> = listOf(
     DiscoverSite(id = "site-news", title = "News", url = "https://news.google.com")
 )
 
-fun defaultWidgets(): List<LauncherWidget> = listOf(
-    LauncherWidget(
-        id = "builtin-1",
-        title = "Discover Links",
-        appWidgetId = -1,
-        size = WidgetSize.COMPACT,
-        spanX = 4,
-        spanY = 1,
-        cellX = 0,
-        cellY = 0
-    )
-)
+fun defaultWidgets(): List<LauncherWidget> = emptyList()

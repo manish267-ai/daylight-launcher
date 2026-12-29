@@ -256,11 +256,13 @@ class PreferencesRepository(private val context: Context) {
                     val cellX = if (hasGridCoords) obj.optInt("cellX", 0).coerceIn(0, (gridCols - spanX).coerceAtLeast(0)) else 0
                     val cellY = if (hasGridCoords) obj.optInt("cellY", fallbackY).coerceAtLeast(0) else fallbackY
                     fallbackY = maxOf(fallbackY + spanY, cellY + spanY)
+                    val appWidgetId = obj.optInt("appWidgetId", -1)
+                    if (appWidgetId == -1) continue
                     add(
                         LauncherWidget(
                             id = obj.getString("id"),
                             title = obj.optString("title", "Widget"),
-                            appWidgetId = obj.optInt("appWidgetId", -1),
+                            appWidgetId = appWidgetId,
                             size = size,
                             spanX = spanX,
                             spanY = spanY,
@@ -269,7 +271,7 @@ class PreferencesRepository(private val context: Context) {
                         )
                     )
                 }
-            }.ifEmpty { defaultWidgets() }
+            }
         }.getOrDefault(defaultWidgets())
     }
 
