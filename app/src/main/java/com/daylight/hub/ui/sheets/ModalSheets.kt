@@ -1237,6 +1237,7 @@ fun SearchAppDrawerSheet(
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             modifier = Modifier
+                                .animateItem()
                                 .clip(RoundedCornerShape(14.dp))
                                 .combinedClickable(
                                     onClick = {
@@ -1357,94 +1358,6 @@ fun SearchAppDrawerSheet(
                 }) { Text("Reset", color = MaterialTheme.colorScheme.onSurfaceVariant) }
             }
         )
-    }
-}
-
-@Composable
-fun WidgetEditSheet(
-    widget: LauncherWidget,
-    gridColumns: Int,
-    onSave: (title: String, spanX: Int, spanY: Int) -> Unit,
-    onDelete: () -> Unit,
-    onDismiss: () -> Unit
-) {
-    val haptics = rememberExpressiveHaptics()
-    var title by remember(widget.id) { mutableStateOf(widget.title) }
-    var spanX by remember(widget.id) { mutableStateOf(widget.spanX.coerceIn(1, gridColumns)) }
-    var spanY by remember(widget.id) { mutableStateOf(widget.spanY.coerceIn(1, 12)) }
-
-    DaylightSheetOverlay(onDismissRequest = onDismiss) { sheet ->
-        Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).padding(bottom = 22.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Resize & Edit", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
-                IconButton(onClick = onDelete) { Icon(Icons.Rounded.DeleteOutline, contentDescription = "Remove widget", tint = MaterialTheme.colorScheme.error) }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedTextField(
-                value = title,
-                onValueChange = { if (it.length <= 32) title = it },
-                label = { Text("Widget label (internal)") },
-                singleLine = true,
-                colors = daylightTextFieldColors(borderless = false),
-                shape = RoundedCornerShape(18.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(16.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Grid Size", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
-                Surface(
-                    shape = CircleShape,
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                ) {
-                    Text(
-                        text = "${spanX} × ${spanY}",
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(10.dp))
-            Text("Width (${spanX} col${if (spanX == 1) "" else "s"})", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(modifier = Modifier.height(6.dp))
-            ExpressiveSegmentedControl(
-                options = (1..gridColumns).toList(),
-                selectedOption = spanX,
-                labelFor = { "$it" },
-                onSelect = { haptics.tick(); spanX = it }
-            )
-            Spacer(modifier = Modifier.height(14.dp))
-            Text("Height (${spanY} row${if (spanY == 1) "" else "s"})", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                (1..12).forEach { r ->
-                    val selected = spanY == r
-                    FilterChip(
-                        selected = selected,
-                        onClick = { haptics.tick(); spanY = r },
-                        label = { Text("$r") },
-                        colors = FilterChipDefaults.filterChipColors(
-                            labelColor = MaterialTheme.colorScheme.onSurface,
-                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer
-                        ),
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(18.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                TextButton(onClick = sheet.dismiss, modifier = Modifier.weight(0.8f)) { Text("Cancel", color = MaterialTheme.colorScheme.primary) }
-                ExpressivePillButton(text = "Save", onClick = { onSave(title, spanX, spanY) }, modifier = Modifier.weight(1.2f))
-            }
-        }
     }
 }
 

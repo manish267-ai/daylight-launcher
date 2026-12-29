@@ -1,5 +1,6 @@
 package com.daylight.hub
 
+import kotlinx.coroutines.CoroutineStart
 import android.app.Activity
 import android.appwidget.AppWidgetHost
 import android.appwidget.AppWidgetManager
@@ -543,6 +544,8 @@ fun DaylightApp(
     }
     val isWallpaperMode = state.wallpaperMode != WallpaperMode.SOLID
     val activeTab = tabs[pagerState.currentPage]
+    // Destination tab, so the footer does not flash through in-between pages
+    val footerTab = tabs[pagerState.targetPage]
 
     DaylightTheme(palette = state.themePalette, themeMode = state.themeMode) {
         ProvideMotionConfig(hapticsEnabled = state.hapticsEnabled, responsiveMotion = state.responsiveMotion) {
@@ -569,7 +572,7 @@ fun DaylightApp(
                     containerColor = Color.Transparent,
                     bottomBar = {
                         FloatingPillFooter(
-                            currentTab = activeTab,
+                            currentTab = footerTab,
                             pagerPositionProvider = { pagerState.currentPage + pagerState.currentPageOffsetFraction },
                             onSelectTab = { tab ->
                                 focusManager.clearFocus(force = true)
@@ -583,7 +586,7 @@ fun DaylightApp(
                                 keyboard?.hide()
                                 if (state.isEditingShortcuts) vm.exitShortcutEditMode()
                                 if (state.isEditingWidgets) vm.exitWidgetEditMode()
-                                when (activeTab) {
+                                when (footerTab) {
                                     AppTab.HOME -> vm.openSearchSheet(autoFocus = true)
                                     AppTab.WIDGETS -> if (appWidgetManager != null) vm.openWidgetPicker(appWidgetManager)
                                     AppTab.DISCOVER -> vm.openAddWebsiteSheet(null)
@@ -609,7 +612,7 @@ fun DaylightApp(
                                 onDrawerDragDelta = { deltaY ->
                                     drawerSettleJob?.cancel()
                                     val next = (drawerProgress.value - deltaY / defaultDrawerHeightPx).coerceIn(0f, 1f)
-                                    scope.launch { drawerProgress.snapTo(next) }
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) { drawerProgress.snapTo(next) }
                                 },
                                 onDrawerDragEnd = { velocityY ->
                                     val shouldOpen = velocityY < -650f ||
@@ -753,7 +756,7 @@ fun DaylightApp(
                     onDragDelta = { deltaY, heightPx ->
                         drawerSettleJob?.cancel()
                         val next = (drawerProgress.value - deltaY / heightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        scope.launch { drawerProgress.snapTo(next) }
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) { drawerProgress.snapTo(next) }
                     },
                     onDragEnd = { velocityY, heightPx ->
                         val shouldOpen = if (state.showSearchSheet) {

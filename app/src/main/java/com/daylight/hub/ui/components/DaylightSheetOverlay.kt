@@ -1,5 +1,6 @@
 package com.daylight.hub.ui.components
 
+import kotlinx.coroutines.CoroutineStart
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
@@ -307,7 +308,7 @@ fun DaylightSheetOverlay(
                 onDragDelta = { dragAmount ->
                     if (!isClosing) {
                         val next = (progress.value - dragAmount / effectiveHeightPx).coerceIn(0f, 1f)
-                        scope.launch { progress.snapTo(next) }
+                        scope.launch(start = CoroutineStart.UNDISPATCHED) { progress.snapTo(next) }
                     }
                 },
                 onDragEnd = { vy ->
@@ -390,7 +391,7 @@ fun DaylightSheetOverlay(
                                     change.consume()
                                     tracker.addPosition(change.uptimeMillis, change.position)
                                     val next = (progress.value - dragAmount / effectiveHeightPx).coerceIn(0f, 1f)
-                                    scope.launch { progress.snapTo(next) }
+                                    scope.launch(start = CoroutineStart.UNDISPATCHED) { progress.snapTo(next) }
                                 },
                                 onDragEnd = {
                                     if (isClosing) return@detectVerticalDragGestures

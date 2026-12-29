@@ -1,5 +1,10 @@
 package com.daylight.hub.ui.screens
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.ui.unit.Density
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -176,6 +181,21 @@ fun HomeScreen(
         }
     }
 
+    // Glide between centered and top-aligned layouts instead of jumping
+    val verticalBias by animateFloatAsState(if (isEditing) 0f else 0.5f, label = "homeBias")
+    val topPadding by animateDpAsState(if (isEditing) 18.dp else 36.dp, label = "homeTop")
+    val arrangement = remember(verticalBias) {
+        object : Arrangement.Vertical {
+            override fun Density.arrange(totalSize: Int, sizes: IntArray, outPositions: IntArray) {
+                var y = ((totalSize - sizes.sum()) * verticalBias).roundToInt().coerceAtLeast(0)
+                sizes.forEachIndexed { index, size ->
+                    outPositions[index] = y
+                    y += size
+                }
+            }
+        }
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -183,14 +203,14 @@ fun HomeScreen(
             .verticalScroll(scrollState)
             .statusBarsPadding()
             .padding(horizontal = 24.dp)
-            .padding(top = if (isEditing) 18.dp else 36.dp, bottom = 28.dp),
-        verticalArrangement = if (isEditing) Arrangement.Top else Arrangement.Center
+            .padding(top = topPadding, bottom = 28.dp),
+        verticalArrangement = arrangement
     ) {
         // Edit Mode Toolbar (appears cleanly when long-pressing any shortcut)
         AnimatedVisibility(
             visible = isEditing,
-            enter = fadeIn(),
-            exit = fadeOut()
+            enter = fadeIn() + expandVertically(),
+            exit = fadeOut() + shrinkVertically()
         ) {
             Row(
                 modifier = Modifier
@@ -359,6 +379,8 @@ fun HomeScreen(
                         val isBeingDragged = draggingSlot == slotIndex
                         val isDropTarget = hoveredTargetSlot == slotIndex && draggingSlot != null && draggingSlot != slotIndex
 
+                        val lift by animateFloatAsState(if (isBeingDragged) 1.12f else 1f, label = "slotLift")
+
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -390,22 +412,15 @@ fun HomeScreen(
                                             )
                                     } else Modifier
                                 )
-                                .then(
-                                    if (isBeingDragged) {
-                                        Modifier
-                                            .offset {
-                                                IntOffset(
-                                                    dragOffset.x.roundToInt(),
-                                                    dragOffset.y.roundToInt()
-                                                )
-                                            }
-                                            .graphicsLayer {
-                                                scaleX = 1.12f
-                                                scaleY = 1.12f
-                                                alpha = 0.92f
-                                            }
-                                    } else Modifier
-                                )
+                                .offset {
+                                    if (draggingSlot == slotIndex) IntOffset(dragOffset.x.roundToInt(), dragOffset.y.roundToInt())
+                                    else IntOffset.Zero
+                                }
+                                .graphicsLayer {
+                                    scaleX = lift
+                                    scaleY = lift
+                                    alpha = if (isBeingDragged) 0.92f else 1f
+                                }
                                 .then(
                                     if (isEditing && !slot.isEmpty) {
                                         Modifier
