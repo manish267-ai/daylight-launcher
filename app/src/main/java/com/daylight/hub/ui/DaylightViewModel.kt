@@ -1,0 +1,957 @@
+package com.daylight.hub.ui
+
+import android.app.Application
+import android.appwidget.AppWidgetManager
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.daylight.hub.data.AppIconShape
+import com.daylight.hub.data.AppTab
+import com.daylight.hub.data.DaylightState
+import com.daylight.hub.data.DeviceHelper
+import com.daylight.hub.data.DiscoverSite
+import com.daylight.hub.data.FaviconManager
+import com.daylight.hub.data.GreetingStyle
+import com.daylight.hub.data.IconPackManager
+import com.daylight.hub.data.InstalledAppInfo
+import com.daylight.hub.data.LauncherWidget
+import com.daylight.hub.data.PreferencesRepository
+import com.daylight.hub.data.QuickActionSlot
+import com.daylight.hub.data.QuickActionType
+import com.daylight.hub.data.SearchEngine
+import com.daylight.hub.data.SettingsCategory
+import com.daylight.hub.data.ShortcutLayoutStyle
+import com.daylight.hub.data.SoundMode
+import com.daylight.hub.data.ThemeMode
+import com.daylight.hub.data.ThemePalette
+import com.daylight.hub.data.WallpaperMode
+import com.daylight.hub.data.WidgetSize
+import com.daylight.hub.data.defaultDiscoverSites
+import com.daylight.hub.data.defaultShortcuts
+import com.daylight.hub.data.defaultWidgets
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.Calendar
+import java.util.UUID
+
+private const val FIXED_WIDGET_COLUMNS = 4
+
+class DaylightViewModel(application: Application) : AndroidViewModel(application) {
+    val repository = PreferencesRepository(application.applicationContext)
+
+    private val _state: MutableStateFlow<DaylightState>
+    val state: StateFlow<DaylightState>
+
+    init {
+        val ctx = application.applicationContext
+        val initial = repository.loadState()
+        val priorityPkgs = initial.shortcuts.mapNotNull { it.customPackage }.toSet()
+        // Synchronously preload Home shortcut icons from fast disk cache (<2ms!) so Frame 0 has ZERO flash!
+        val preloadedIcons = DeviceHelper.preloadPriorityIconsSync(
+            context = ctx,
+            iconPackPackage = initial.selectedIconPackPackage,
+            priorityPackages = priorityPkgs,
+            customAppIcons = initial.customAppIcons
+        )
+        // Synchronously preload offline-saved Discover favicons for instant display!
+        val preloadedFavicons = FaviconManager.preloadFaviconsSync(ctx, initial.discoverSites)
+        val offlineCount = FaviconManager.countSavedIcons(ctx, initial.discoverSites)
+        val initialStatus = DeviceHelper.readDeviceStatus(ctx)
+        _state = MutableStateFlow(
+            initial.copy(
+                priorityIconMap = preloadedIcons,
+                faviconMap = preloadedFavicons,
+                offlineFaviconCount = offlineCount,
+                deviceStatus = initialStatus
+            )
+        )
+        state = _state.asStateFlow()
+
+        refreshInstalledApps()
+        refreshIconPacks()
+        loadCustomWallpaperIfPresent()
+        if (initial.autoSyncFavicons && DeviceHelper.hasInternetConnection(ctx)) {
+            syncMissingFavicons()
+        }
+    }
+
+    fun refreshInstalledApps(forceClearCache: Boolean = false) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            if (forceClearCache) DeviceHelper.clearIconCache(ctx)
+            val current = _state.value
+            val packPkg = current.selectedIconPackPackage
+            val priorityPkgs = current.shortcuts.mapNotNull { it.customPackage }.toSet()
+            DeviceHelper.loadInstalledAppsProgressive(
+                context = ctx,
+                iconPackPackage = packPkg,
+                priorityPackages = priorityPkgs,
+                customAppIcons = current.customAppIcons,
+                onBatchReady = { batch ->
+                    val newPriority = if (priorityPkgs.isEmpty()) emptyMap() else {
+                        batch.filter { priorityPkgs.contains(it.packageName) && it.iconBitmap != null }
+                            .associate { it.packageName to it.iconBitmap!! }
+                    }
+                    _state.update { s ->
+                        s.copy(
+                            installedApps = batch,
+                            priorityIconMap = if (newPriority.isNotEmpty()) s.priorityIconMap + newPriority else s.priorityIconMap
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun refreshIconPacks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val packs = runCatching { IconPackManager.discoverIconPacks(getApplication()) }
+                .getOrDefault(emptyList())
+            _state.update { it.copy(availableIconPacks = packs) }
+        }
+    }
+
+    fun loadWidgetProviders(appWidgetManager: AppWidgetManager) {
+        if (_state.value.isLoadingWidgets) return
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.update { it.copy(isLoadingWidgets = true) }
+            val groups = runCatching {
+                DeviceHelper.loadWidgetGroups(getApplication(), appWidgetManager)
+            }.getOrDefault(emptyList())
+            _state.update { it.copy(widgetGroups = groups, isLoadingWidgets = false) }
+        }
+    }
+
+    fun refreshDeviceStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            val status = DeviceHelper.readDeviceStatus(ctx)
+            val isDefault = DeviceHelper.isDefaultLauncher(ctx)
+            _state.update { it.copy(deviceStatus = status, isDefaultLauncher = isDefault) }
+        }
+    }
+
+    fun updateDeviceStatus(status: com.daylight.hub.data.DeviceStatusSnapshot) {
+        _state.update { current ->
+            if (current.deviceStatus == status) current else current.copy(deviceStatus = status)
+        }
+    }
+
+    fun setFlashlightState(on: Boolean) {
+        _state.update { it.copy(deviceStatus = it.deviceStatus.copy(isFlashlightOn = on)) }
+    }
+
+    fun setSoundMode(mode: SoundMode) {
+        _state.update { it.copy(deviceStatus = it.deviceStatus.copy(soundMode = mode)) }
+    }
+
+    private fun loadCustomWallpaperIfPresent() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val bmp = DeviceHelper.loadBitmapFromFile(repository.customWallpaperFile)
+            _state.update { it.copy(hasCustomWallpaper = bmp != null, customWallpaperBitmap = bmp) }
+        }
+    }
+
+    fun setCustomWallpaperFromUri(uri: Uri) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val bmp = DeviceHelper.copyCustomWallpaper(getApplication(), uri, repository.customWallpaperFile)
+            if (bmp != null) {
+                repository.saveWallpaperMode(WallpaperMode.CUSTOM)
+                _state.update {
+                    it.copy(
+                        wallpaperMode = WallpaperMode.CUSTOM,
+                        hasCustomWallpaper = true,
+                        customWallpaperBitmap = bmp
+                    )
+                }
+            }
+        }
+    }
+
+    fun selectTab(tab: AppTab) {
+        if (_state.value.currentTab != tab) {
+            _state.update { it.copy(currentTab = tab) }
+        }
+    }
+
+    fun openNameSheet() = _state.update { it.copy(showNameSheet = true) }
+
+    fun dismissNameSheet() {
+        _state.update { current ->
+            if (!current.hasCompletedNameSetup) repository.saveUserName(current.userName, completedSetup = true)
+            current.copy(showNameSheet = false, hasCompletedNameSetup = true)
+        }
+    }
+
+    fun saveUserName(newName: String) {
+        val cleaned = newName.trim().ifEmpty { "Friend" }
+        repository.saveUserName(cleaned, completedSetup = true)
+        _state.update { it.copy(userName = cleaned, hasCompletedNameSetup = true, showNameSheet = false) }
+    }
+
+    fun setThemePalette(palette: ThemePalette) {
+        repository.savePalette(palette)
+        _state.update { it.copy(themePalette = palette) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        repository.saveThemeMode(mode)
+        _state.update { it.copy(themeMode = mode) }
+    }
+
+    fun setWallpaperMode(mode: WallpaperMode) {
+        repository.saveWallpaperMode(mode)
+        _state.update { it.copy(wallpaperMode = mode) }
+    }
+
+    fun setWallpaperScrim(alpha: Float) {
+        repository.saveWallpaperScrim(alpha)
+        _state.update { it.copy(wallpaperScrimAlpha = alpha.coerceIn(0f, 0.75f)) }
+    }
+
+    fun setAppIconShape(shape: AppIconShape) {
+        repository.saveIconShape(shape)
+        _state.update { it.copy(appIconShape = shape) }
+    }
+
+    fun openIconPackSheet() {
+        refreshIconPacks()
+        _state.update { it.copy(showIconPackSheet = true) }
+    }
+
+    fun dismissIconPackSheet() = _state.update { it.copy(showIconPackSheet = false) }
+
+    fun selectIconPack(packageName: String?) {
+        repository.saveIconPack(packageName)
+        _state.update { current ->
+            val retainedPriority = current.priorityIconMap.filterKeys { current.customAppIcons.containsKey(it) }
+            current.copy(
+                selectedIconPackPackage = packageName,
+                priorityIconMap = retainedPriority,
+                showIconPackSheet = false
+            )
+        }
+        refreshInstalledApps(forceClearCache = true)
+    }
+
+    // Per-app custom icon picker (updates BOTH Home shortcuts and All Apps drawer instantly!)
+    fun openIconPickerForApp(app: InstalledAppInfo) {
+        refreshIconPacks()
+        _state.update { it.copy(iconPickerTargetApp = app) }
+    }
+
+    fun dismissIconPicker() = _state.update { it.copy(iconPickerTargetApp = null) }
+
+    fun setCustomAppIcon(appPackage: String, packPackage: String?, drawableName: String?) {
+        val customSpec = if (!packPackage.isNullOrBlank() && !drawableName.isNullOrBlank()) {
+            "$packPackage|$drawableName"
+        } else null
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentSnapshot = _state.value
+            val updatedMap = currentSnapshot.customAppIcons.toMutableMap()
+            if (customSpec == null) updatedMap.remove(appPackage) else updatedMap[appPackage] = customSpec
+            repository.saveCustomAppIcons(updatedMap)
+
+            val targetCmp = currentSnapshot.installedApps.find { it.packageName == appPackage }?.componentName
+            val newBmp = DeviceHelper.applySingleCustomIcon(
+                context = getApplication(),
+                appPackage = appPackage,
+                customSpec = customSpec,
+                iconPackPackage = currentSnapshot.selectedIconPackPackage,
+                componentName = targetCmp
+            )
+            _state.update { current ->
+                val updatedApps = current.installedApps.map { app ->
+                    if (app.packageName == appPackage) app.copy(iconBitmap = newBmp) else app
+                }
+                val updatedPriority = if (newBmp != null) {
+                    current.priorityIconMap + (appPackage to newBmp)
+                } else {
+                    current.priorityIconMap - appPackage
+                }
+                current.copy(
+                    customAppIcons = updatedMap,
+                    installedApps = updatedApps,
+                    priorityIconMap = updatedPriority,
+                    iconPickerTargetApp = null
+                )
+            }
+        }
+    }
+
+    fun setShortcutGrid(cols: Int, rows: Int) {
+        val c = cols.coerceIn(3, 5)
+        val r = rows.coerceIn(1, 4)
+        repository.saveShortcutGrid(c, r)
+        _state.update { it.copy(shortcutColumns = c, shortcutRows = r) }
+    }
+
+    fun setShortcutLayoutStyle(style: ShortcutLayoutStyle) {
+        repository.saveShortcutLayout(style)
+        _state.update { it.copy(shortcutLayoutStyle = style) }
+    }
+
+    fun setShowShortcutLabels(show: Boolean) {
+        repository.saveShowShortcutLabels(show)
+        _state.update { it.copy(showShortcutLabels = show) }
+    }
+
+    fun setShowDrawerLabels(show: Boolean) {
+        repository.saveShowDrawerLabels(show)
+        _state.update { it.copy(showDrawerLabels = show) }
+    }
+
+    fun setDrawerIconSize(dp: Int) {
+        val clamped = dp.coerceIn(38, 72)
+        repository.saveDrawerIconSize(clamped)
+        _state.update { it.copy(drawerIconSizeDp = clamped) }
+    }
+
+    // Hidden Apps & Rename
+    fun openHiddenAppsSheet() = _state.update { it.copy(showHiddenAppsSheet = true) }
+    fun dismissHiddenAppsSheet() = _state.update { it.copy(showHiddenAppsSheet = false) }
+
+    fun hideApp(packageName: String, label: String) {
+        _state.update { current ->
+            val updated = current.hiddenApps + packageName
+            repository.saveHiddenApps(updated)
+            current.copy(hiddenApps = updated)
+        }
+    }
+
+    fun unhideApp(packageName: String) {
+        _state.update { current ->
+            val updated = current.hiddenApps - packageName
+            repository.saveHiddenApps(updated)
+            current.copy(hiddenApps = updated)
+        }
+    }
+
+    fun renameApp(packageName: String, newLabel: String?) {
+        _state.update { current ->
+            val map = current.customAppLabels.toMutableMap()
+            val cleaned = newLabel?.trim()
+            if (cleaned.isNullOrBlank()) map.remove(packageName) else map[packageName] = cleaned
+            repository.saveCustomAppLabels(map)
+            current.copy(customAppLabels = map)
+        }
+    }
+
+    fun pinAppToHomeShortcut(packageName: String, label: String) {
+        val current = _state.value
+        val displayLabel = current.customAppLabels[packageName] ?: label
+        val total = current.totalShortcutSlots
+        val map = current.shortcuts.associateBy { it.slotIndex }.toMutableMap()
+        val emptyIdx = (0 until total).firstOrNull { map[it] == null || map[it]!!.isEmpty }
+        val targetIdx = if (emptyIdx != null) emptyIdx
+        else if (current.shortcutRows < 4) {
+            repository.saveShortcutGrid(current.shortcutColumns, current.shortcutRows + 1)
+            total
+        } else {
+            return
+        }
+        map[targetIdx] = QuickActionSlot(targetIdx, QuickActionType.CUSTOM_APP, displayLabel, packageName)
+        val updated = map.values.sortedBy { it.slotIndex }
+        repository.saveShortcuts(updated)
+        val appBmp = current.installedApps.find { it.packageName == packageName }?.iconBitmap
+        _state.update {
+            it.copy(
+                shortcutRows = maxOf(it.shortcutRows, if (targetIdx >= total) it.shortcutRows + 1 else it.shortcutRows),
+                shortcuts = updated,
+                priorityIconMap = if (appBmp != null) it.priorityIconMap + (packageName to appBmp) else it.priorityIconMap,
+                showSearchSheet = false,
+                autoFocusSearchSheet = false
+            )
+        }
+    }
+
+    // Settings categories & search
+    fun openSettingsCategory(category: SettingsCategory) =
+        _state.update { it.copy(activeSettingsCategory = category) }
+
+    fun dismissSettingsCategory() =
+        _state.update { it.copy(activeSettingsCategory = null) }
+
+    fun openSettingsSearch() = _state.update { it.copy(showSettingsSearchSheet = true) }
+    fun dismissSettingsSearch() = _state.update { it.copy(showSettingsSearchSheet = false) }
+
+    fun setGreetingStyle(style: GreetingStyle) {
+        repository.saveGreetingStyle(style)
+        _state.update { it.copy(greetingStyle = style) }
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        repository.saveHaptics(enabled)
+        _state.update { it.copy(hapticsEnabled = enabled) }
+    }
+
+    fun setResponsiveMotion(enabled: Boolean) {
+        repository.saveResponsiveMotion(enabled)
+        _state.update { it.copy(responsiveMotion = enabled) }
+    }
+
+    // Shortcuts & Edit Mode
+    fun enterShortcutEditMode() = _state.update { it.copy(isEditingShortcuts = true) }
+    fun exitShortcutEditMode() = _state.update { it.copy(isEditingShortcuts = false, editingShortcutSlot = null) }
+
+    fun swapShortcuts(fromIndex: Int, toIndex: Int) {
+        if (fromIndex == toIndex) return
+        _state.update { current ->
+            val map = current.shortcuts.associateBy { it.slotIndex }.toMutableMap()
+            val fromSlot = map.remove(fromIndex)
+            val toSlot = map.remove(toIndex)
+            if (fromSlot != null) map[toIndex] = fromSlot.copy(slotIndex = toIndex)
+            if (toSlot != null) map[fromIndex] = toSlot.copy(slotIndex = fromIndex)
+            val updated = map.values.sortedBy { it.slotIndex }
+            repository.saveShortcuts(updated)
+            current.copy(shortcuts = updated)
+        }
+    }
+
+    fun removeShortcut(slotIndex: Int) {
+        _state.update { current ->
+            val updated = current.shortcuts.filterNot { it.slotIndex == slotIndex }
+            repository.saveShortcuts(updated)
+            current.copy(shortcuts = updated)
+        }
+    }
+
+    fun addShortcutRow() {
+        val current = _state.value
+        if (current.shortcutRows < 4) setShortcutGrid(current.shortcutColumns, current.shortcutRows + 1)
+    }
+
+    fun removeShortcutRow() {
+        val current = _state.value
+        if (current.shortcutRows > 1) {
+            val newRows = current.shortcutRows - 1
+            val maxSlots = current.shortcutColumns * newRows
+            val trimmed = current.shortcuts.filter { it.slotIndex < maxSlots }
+            repository.saveShortcuts(trimmed)
+            repository.saveShortcutGrid(current.shortcutColumns, newRows)
+            _state.update { it.copy(shortcutRows = newRows, shortcuts = trimmed) }
+        }
+    }
+
+    fun openShortcutEditor(slotIndex: Int) = _state.update { it.copy(editingShortcutSlot = slotIndex) }
+    fun dismissShortcutEditor() = _state.update { it.copy(editingShortcutSlot = null) }
+
+    fun updateShortcutSlot(slotIndex: Int, type: QuickActionType, customLabel: String? = null, customPackage: String? = null) {
+        _state.update { current ->
+            val map = current.shortcuts.associateBy { it.slotIndex }.toMutableMap()
+            if (type == QuickActionType.EMPTY) map.remove(slotIndex)
+            else map[slotIndex] = QuickActionSlot(slotIndex, type, customLabel?.ifBlank { null } ?: type.defaultLabel, customPackage)
+            val updated = map.values.sortedBy { it.slotIndex }
+            repository.saveShortcuts(updated)
+            val bmp = customPackage?.let { p -> current.installedApps.find { it.packageName == p }?.iconBitmap }
+            current.copy(
+                shortcuts = updated,
+                priorityIconMap = if (customPackage != null && bmp != null) current.priorityIconMap + (customPackage to bmp) else current.priorityIconMap,
+                editingShortcutSlot = null
+            )
+        }
+    }
+
+    // Widgets (frameless invisible customizable grid)
+    private val _homeResetToken = MutableStateFlow(0)
+    val homeResetToken: StateFlow<Int> = _homeResetToken.asStateFlow()
+
+    fun returnToHome() {
+        _state.update { current ->
+            current.copy(
+                currentTab = AppTab.HOME,
+                isEditingShortcuts = false,
+                isEditingWidgets = false,
+                showSearchSheet = false,
+                autoFocusSearchSheet = false,
+                showSettingsSearchSheet = false,
+                showAddWebsiteSheet = false,
+                editingWebsite = null,
+                activeSettingsCategory = null,
+                showHiddenAppsSheet = false,
+                showWidgetPickerSheet = false,
+                showIconPackSheet = false,
+                editingWidget = null,
+                editingShortcutSlot = null,
+                iconPickerTargetApp = null,
+                showNameSheet = if (!current.hasCompletedNameSetup) true else false
+            )
+        }
+        _homeResetToken.update { it + 1 }
+    }
+
+    fun enterWidgetEditMode() = _state.update { it.copy(isEditingWidgets = true) }
+    fun exitWidgetEditMode() = _state.update { it.copy(isEditingWidgets = false, editingWidget = null) }
+
+    fun setWidgetGridSize(cols: Int, rows: Int) {
+        val c = FIXED_WIDGET_COLUMNS
+        val r = rows.coerceAtLeast(1)
+        repository.saveWidgetGridSize(c, r)
+        _state.update { current ->
+            val clamped = current.widgets.map { w ->
+                val newSpanX = w.spanX.coerceIn(1, c)
+                val newCellX = w.cellX.coerceIn(0, (c - newSpanX).coerceAtLeast(0))
+                w.copy(spanX = newSpanX, cellX = newCellX)
+            }
+            repository.saveWidgets(clamped)
+            current.copy(widgetGridColumns = c, widgetGridRows = r, widgets = clamped)
+        }
+    }
+
+    private fun widgetsOverlap(aX: Int, aY: Int, aW: Int, aH: Int, b: LauncherWidget): Boolean =
+        aX < b.cellX + b.spanX && aX + aW > b.cellX && aY < b.cellY + b.spanY && aY + aH > b.cellY
+
+    private fun findFreeWidgetCell(existing: List<LauncherWidget>, cols: Int, spanX: Int, spanY: Int): Pair<Int, Int> {
+        val maxY = (existing.maxOfOrNull { it.cellY + it.spanY } ?: 0) + 12
+        for (y in 0..maxY) {
+            for (x in 0..(cols - spanX).coerceAtLeast(0)) {
+                if (existing.none { widgetsOverlap(x, y, spanX, spanY, it) }) {
+                    return x to y
+                }
+            }
+        }
+        return 0 to (existing.maxOfOrNull { it.cellY + it.spanY } ?: 0)
+    }
+
+    fun openWidgetPicker(appWidgetManager: AppWidgetManager) {
+        _state.update { it.copy(showWidgetPickerSheet = true) }
+        if (_state.value.widgetGroups.isEmpty()) loadWidgetProviders(appWidgetManager)
+    }
+
+    fun dismissWidgetPicker() = _state.update { it.copy(showWidgetPickerSheet = false) }
+    fun openWidgetEdit(widget: LauncherWidget) = _state.update { it.copy(editingWidget = widget) }
+    fun dismissWidgetEdit() = _state.update { it.copy(editingWidget = null) }
+
+    fun updateWidget(widgetId: String, newTitle: String, spanX: Int, spanY: Int) {
+        val clean = newTitle.trim().ifEmpty { "Widget" }
+        _state.update { current ->
+            val cols = FIXED_WIDGET_COLUMNS
+            val updated = current.widgets.map { w ->
+                if (w.id == widgetId) {
+                    val sx = spanX.coerceIn(1, cols)
+                    val sy = spanY.coerceIn(1, 12)
+                    val cx = w.cellX.coerceIn(0, (cols - sx).coerceAtLeast(0))
+                    val sizeEnum = when {
+                        sy <= 1 -> WidgetSize.COMPACT
+                        sy >= 3 -> WidgetSize.LARGE
+                        else -> WidgetSize.MEDIUM
+                    }
+                    w.copy(title = clean, spanX = sx, spanY = sy, cellX = cx, size = sizeEnum)
+                } else w
+            }
+            val neededRows = maxOf(1, updated.maxOfOrNull { it.cellY + it.spanY } ?: 0)
+            repository.saveWidgets(updated)
+            if (neededRows != current.widgetGridRows) repository.saveWidgetGridSize(cols, neededRows)
+            current.copy(widgets = updated, widgetGridColumns = cols, widgetGridRows = neededRows, editingWidget = null)
+        }
+    }
+
+    fun updateWidgetBounds(widgetId: String, cellX: Int, cellY: Int, spanX: Int, spanY: Int) {
+        _state.update { current ->
+            val cols = FIXED_WIDGET_COLUMNS
+            val sx = spanX.coerceIn(1, cols)
+            val sy = spanY.coerceIn(1, 12)
+            val cx = cellX.coerceIn(0, (cols - sx).coerceAtLeast(0))
+            val cy = cellY.coerceAtLeast(0)
+            val updated = current.widgets.map { w ->
+                if (w.id == widgetId) {
+                    val sizeEnum = when {
+                        sy <= 1 -> WidgetSize.COMPACT
+                        sy >= 3 -> WidgetSize.LARGE
+                        else -> WidgetSize.MEDIUM
+                    }
+                    w.copy(cellX = cx, cellY = cy, spanX = sx, spanY = sy, size = sizeEnum)
+                } else w
+            }
+            val neededRows = maxOf(1, updated.maxOfOrNull { it.cellY + it.spanY } ?: 0)
+            repository.saveWidgets(updated)
+            if (neededRows != current.widgetGridRows) repository.saveWidgetGridSize(cols, neededRows)
+            current.copy(widgets = updated, widgetGridColumns = cols, widgetGridRows = neededRows)
+        }
+    }
+
+    fun addSystemWidget(appWidgetId: Int, label: String, spanX: Int = 4, spanY: Int = 2) {
+        _state.update { current ->
+            val cols = FIXED_WIDGET_COLUMNS
+            val sx = spanX.coerceIn(1, cols)
+            val sy = spanY.coerceIn(1, 12)
+            val (cx, cy) = findFreeWidgetCell(current.widgets, cols, sx, sy)
+            val sizeEnum = when {
+                sy <= 1 -> WidgetSize.COMPACT
+                sy >= 3 -> WidgetSize.LARGE
+                else -> WidgetSize.MEDIUM
+            }
+            val newWidget = LauncherWidget(
+                id = UUID.randomUUID().toString(),
+                title = label.ifBlank { "Widget" },
+                appWidgetId = appWidgetId,
+                size = sizeEnum,
+                spanX = sx,
+                spanY = sy,
+                cellX = cx,
+                cellY = cy
+            )
+            val updated = current.widgets + newWidget
+            val neededRows = maxOf(1, updated.maxOfOrNull { it.cellY + it.spanY } ?: 0)
+            repository.saveWidgets(updated)
+            if (neededRows != current.widgetGridRows) repository.saveWidgetGridSize(cols, neededRows)
+            current.copy(
+                widgets = updated,
+                widgetGridColumns = cols,
+                widgetGridRows = neededRows,
+                showWidgetPickerSheet = false
+            )
+        }
+    }
+
+    fun addBuiltinFocusWidget() {
+        _state.update { current ->
+            val cols = FIXED_WIDGET_COLUMNS
+            val sx = cols
+            val sy = 1
+            val (cx, cy) = findFreeWidgetCell(current.widgets, cols, sx, sy)
+            val updated = current.widgets + LauncherWidget(
+                id = UUID.randomUUID().toString(),
+                title = "Discover Links",
+                appWidgetId = -1,
+                size = WidgetSize.COMPACT,
+                spanX = sx,
+                spanY = sy,
+                cellX = cx,
+                cellY = cy
+            )
+            val neededRows = maxOf(1, updated.maxOfOrNull { it.cellY + it.spanY } ?: 0)
+            repository.saveWidgets(updated)
+            if (neededRows != current.widgetGridRows) repository.saveWidgetGridSize(cols, neededRows)
+            current.copy(
+                widgets = updated,
+                widgetGridColumns = cols,
+                widgetGridRows = neededRows,
+                showWidgetPickerSheet = false
+            )
+        }
+    }
+
+    fun removeWidget(widgetId: String): LauncherWidget? {
+        var removed: LauncherWidget? = null
+        _state.update { current ->
+            removed = current.widgets.find { it.id == widgetId }
+            val updated = current.widgets.filterNot { it.id == widgetId }
+            val neededRows = maxOf(1, updated.maxOfOrNull { it.cellY + it.spanY } ?: 0)
+            repository.saveWidgets(updated)
+            if (neededRows != current.widgetGridRows) repository.saveWidgetGridSize(FIXED_WIDGET_COLUMNS, neededRows)
+            current.copy(widgets = updated, widgetGridColumns = FIXED_WIDGET_COLUMNS, widgetGridRows = neededRows, editingWidget = null)
+        }
+        return removed
+    }
+
+    // Search & Discover
+    fun openSearchSheet(autoFocus: Boolean = true) =
+        _state.update { it.copy(showSearchSheet = true, autoFocusSearchSheet = autoFocus) }
+
+    fun dismissSearchSheet() =
+        _state.update { it.copy(showSearchSheet = false, autoFocusSearchSheet = false) }
+
+    fun openAddWebsiteSheet(siteToEdit: DiscoverSite? = null) = _state.update {
+        it.copy(showAddWebsiteSheet = true, editingWebsite = siteToEdit)
+    }
+
+    fun dismissAddWebsiteSheet() = _state.update { it.copy(showAddWebsiteSheet = false, editingWebsite = null) }
+
+    fun upsertWebsite(title: String, normalizedUrl: String, existingId: String? = null) {
+        val cleanTitle = title.trim().ifBlank { FaviconManager.suggestedTitleFromUrl(normalizedUrl) }
+        val newSite = if (existingId != null) {
+            null
+        } else {
+            DiscoverSite(
+                id = UUID.randomUUID().toString(),
+                title = cleanTitle,
+                url = normalizedUrl
+            )
+        }
+
+        _state.update { current ->
+            val updatedList = if (existingId != null) {
+                current.discoverSites.map { site ->
+                    if (site.id == existingId) site.copy(title = cleanTitle, url = normalizedUrl) else site
+                }
+            } else {
+                current.discoverSites + newSite!!
+            }
+            repository.saveDiscoverSites(updatedList)
+            val offlineCount = FaviconManager.countSavedIcons(getApplication(), updatedList)
+            current.copy(
+                discoverSites = updatedList,
+                offlineFaviconCount = offlineCount,
+                showAddWebsiteSheet = false,
+                editingWebsite = null
+            )
+        }
+
+        if (_state.value.autoSyncFavicons) {
+            syncSingleFavicon(normalizedUrl, forceRefresh = existingId != null)
+        }
+    }
+
+    fun deleteWebsite(siteId: String): DiscoverSite? {
+        var removed: DiscoverSite? = null
+        _state.update { current ->
+            removed = current.discoverSites.find { it.id == siteId }
+            val updated = current.discoverSites.filterNot { it.id == siteId }
+            repository.saveDiscoverSites(updated)
+            val offlineCount = FaviconManager.countSavedIcons(getApplication(), updated)
+            current.copy(discoverSites = updated, offlineFaviconCount = offlineCount)
+        }
+        return removed
+    }
+
+    fun restoreWebsite(site: DiscoverSite) {
+        _state.update { current ->
+            val updated = current.discoverSites.filterNot { it.id == site.id } + site
+            repository.saveDiscoverSites(updated)
+            val offlineCount = FaviconManager.countSavedIcons(getApplication(), updated)
+            current.copy(discoverSites = updated, offlineFaviconCount = offlineCount)
+        }
+    }
+
+    fun moveWebsite(siteId: String, delta: Int) {
+        _state.update { current ->
+            val list = current.discoverSites.toMutableList()
+            val idx = list.indexOfFirst { it.id == siteId }
+            val target = idx + delta
+            if (idx == -1 || target !in list.indices) return@update current
+            val item = list.removeAt(idx)
+            list.add(target, item)
+            repository.saveDiscoverSites(list)
+            current.copy(discoverSites = list)
+        }
+    }
+
+    fun setDiscoverMatchHomeLayout(match: Boolean) {
+        repository.saveDiscoverMatchHomeLayout(match)
+        _state.update { it.copy(discoverMatchHomeLayout = match) }
+    }
+
+    fun setDiscoverColumns(cols: Int) {
+        val clamped = cols.coerceIn(3, 5)
+        repository.saveDiscoverCols(clamped)
+        _state.update { it.copy(discoverColumns = clamped) }
+    }
+
+    fun setDiscoverLayoutStyle(style: ShortcutLayoutStyle) {
+        repository.saveDiscoverLayout(style)
+        _state.update { it.copy(discoverLayoutStyle = style) }
+    }
+
+    fun setShowDiscoverLabels(show: Boolean) {
+        repository.saveShowDiscoverLabels(show)
+        _state.update { it.copy(showDiscoverLabels = show) }
+    }
+
+    fun setShowDiscoverSearchBar(show: Boolean) {
+        repository.saveShowDiscoverSearchBar(show)
+        _state.update { it.copy(showDiscoverSearchBar = show) }
+    }
+
+    fun setShowDiscoverAddTile(show: Boolean) {
+        repository.saveShowDiscoverAddTile(show)
+        _state.update { it.copy(showDiscoverAddTile = show) }
+    }
+
+    fun setAutoSyncFavicons(enabled: Boolean) {
+        repository.saveAutoSyncFavicons(enabled)
+        _state.update { it.copy(autoSyncFavicons = enabled) }
+        if (enabled) syncMissingFavicons()
+    }
+
+    fun setDiscoverSearchEngine(engine: SearchEngine) {
+        repository.saveDiscoverSearchEngine(engine)
+        _state.update { it.copy(discoverSearchEngine = engine) }
+    }
+
+    fun syncSingleFavicon(url: String, forceRefresh: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            if (!DeviceHelper.hasInternetConnection(ctx)) return@launch
+            val pair = FaviconManager.fetchAndSaveFavicon(ctx, url, forceRefresh = forceRefresh)
+            if (pair != null) {
+                val count = FaviconManager.countSavedIcons(ctx, _state.value.discoverSites)
+                _state.update { current ->
+                    current.copy(
+                        faviconMap = current.faviconMap + pair,
+                        offlineFaviconCount = count
+                    )
+                }
+            }
+        }
+    }
+
+    fun syncMissingFavicons() {
+        if (_state.value.isSyncingFavicons) return
+        val sites = _state.value.discoverSites
+        viewModelScope.launch(Dispatchers.IO) {
+            val ctx = getApplication<Application>()
+            if (!DeviceHelper.hasInternetConnection(ctx)) return@launch
+            val missing = sites.filter { site ->
+                val host = site.host ?: return@filter false
+                !_state.value.faviconMap.containsKey(host) || !FaviconManager.hasOfflineIcon(ctx, site.url)
+            }
+            if (missing.isEmpty()) return@launch
+            _state.update { it.copy(isSyncingFavicons = true) }
+            val synced = FaviconManager.syncAllFavicons(ctx, missing, forceRefresh = false)
+            val count = FaviconManager.countSavedIcons(ctx, _state.value.discoverSites)
+            _state.update { current ->
+                current.copy(
+                    faviconMap = if (synced.isNotEmpty()) current.faviconMap + synced else current.faviconMap,
+                    offlineFaviconCount = count,
+                    isSyncingFavicons = false
+                )
+            }
+        }
+    }
+
+    fun syncAllDiscoverIconsNow(forceRefresh: Boolean = true) {
+        if (_state.value.isSyncingFavicons) return
+        val ctx = getApplication<Application>()
+        if (!DeviceHelper.hasInternetConnection(ctx)) {
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            _state.update { it.copy(isSyncingFavicons = true) }
+            val sites = _state.value.discoverSites
+            val synced = FaviconManager.syncAllFavicons(ctx, sites, forceRefresh = forceRefresh)
+            val count = FaviconManager.countSavedIcons(ctx, sites)
+            _state.update { current ->
+                current.copy(
+                    faviconMap = if (synced.isNotEmpty()) current.faviconMap + synced else current.faviconMap,
+                    offlineFaviconCount = count,
+                    isSyncingFavicons = false
+                )
+            }
+        }
+    }
+
+    fun resetDiscoverSites() {
+        val defaults = defaultDiscoverSites()
+        repository.saveDiscoverSites(defaults)
+        val ctx = getApplication<Application>()
+        val preloaded = FaviconManager.preloadFaviconsSync(ctx, defaults)
+        val offlineCount = FaviconManager.countSavedIcons(ctx, defaults)
+        _state.update {
+            it.copy(
+                discoverSites = defaults,
+                faviconMap = it.faviconMap + preloaded,
+                offlineFaviconCount = offlineCount
+            )
+        }
+        if (_state.value.autoSyncFavicons && DeviceHelper.hasInternetConnection(ctx)) {
+            syncMissingFavicons()
+        }
+    }
+
+    fun resetDefaults(onDeleteWidgetId: (Int) -> Unit = {}) {
+        _state.value.widgets
+            .map { it.appWidgetId }
+            .filter { it != -1 }
+            .forEach { onDeleteWidgetId(it) }
+        val sampleSites = defaultDiscoverSites()
+        val sampleShortcuts = defaultShortcuts()
+        val sampleWidgets = defaultWidgets()
+        repository.saveDiscoverSites(sampleSites)
+        repository.saveDiscoverMatchHomeLayout(true)
+        repository.saveDiscoverCols(4)
+        repository.saveDiscoverLayout(ShortcutLayoutStyle.CIRCLE)
+        repository.saveShowDiscoverLabels(true)
+        repository.saveShowDiscoverSearchBar(true)
+        repository.saveShowDiscoverAddTile(true)
+        repository.saveAutoSyncFavicons(true)
+        repository.saveDiscoverSearchEngine(SearchEngine.GOOGLE)
+        repository.saveShortcuts(sampleShortcuts)
+        repository.saveWidgets(sampleWidgets)
+        repository.saveWidgetGridSize(4, 6)
+        repository.saveShortcutGrid(4, 1)
+        repository.saveShortcutLayout(ShortcutLayoutStyle.CIRCLE)
+        repository.saveShowShortcutLabels(true)
+        repository.saveShowDrawerLabels(true)
+        repository.saveDrawerIconSize(50)
+        repository.saveHiddenApps(emptySet())
+        repository.saveCustomAppLabels(emptyMap())
+        repository.saveCustomAppIcons(emptyMap())
+        DeviceHelper.clearIconCache(getApplication())
+        val offlineCount = FaviconManager.countSavedIcons(getApplication(), sampleSites)
+        _state.update {
+            it.copy(
+                discoverSites = sampleSites,
+                discoverMatchHomeLayout = true,
+                discoverColumns = 4,
+                discoverLayoutStyle = ShortcutLayoutStyle.CIRCLE,
+                showDiscoverLabels = true,
+                showDiscoverSearchBar = true,
+                showDiscoverAddTile = true,
+                autoSyncFavicons = true,
+                discoverSearchEngine = SearchEngine.GOOGLE,
+                offlineFaviconCount = offlineCount,
+                shortcuts = sampleShortcuts,
+                widgets = sampleWidgets,
+                widgetGridColumns = 4,
+                widgetGridRows = 6,
+                isEditingWidgets = false,
+                shortcutColumns = 4,
+                shortcutRows = 1,
+                shortcutLayoutStyle = ShortcutLayoutStyle.CIRCLE,
+                showShortcutLabels = true,
+                showDrawerLabels = true,
+                drawerIconSizeDp = 50,
+                hiddenApps = emptySet(),
+                customAppLabels = emptyMap(),
+                customAppIcons = emptyMap(),
+                activeSettingsCategory = null
+            )
+        }
+        refreshInstalledApps(forceClearCache = true)
+        if (DeviceHelper.hasInternetConnection(getApplication())) syncMissingFavicons()
+    }
+
+    fun refreshGreetingTime() {
+        val nowHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        _state.update { current ->
+            if (current.currentHour == nowHour) current else current.copy(currentHour = nowHour)
+        }
+    }
+
+    /**
+     * Authoritative 24-hour time-based greetings used consistently across Home and setup screens:
+     * - Morning:   05:00 – 11:59 (5..11)
+     * - Afternoon: 12:00 – 16:59 (12..16)
+     * - Evening:   17:00 – 20:59 (17..20)
+     * - Night:     21:00 – 04:59 (21..23, 0..4)
+     */
+    fun greetingHeadline(
+        style: GreetingStyle,
+        name: String,
+        hour: Int = _state.value.currentHour
+    ): Pair<String, String> {
+        val h = ((hour % 24) + 24) % 24
+        val period = when (h) {
+            in 5..11 -> "morning"
+            in 12..16 -> "afternoon"
+            in 17..20 -> "evening"
+            else -> "night"
+        }
+        return when (style) {
+            GreetingStyle.FRIENDLY -> "Good $period," to name
+            GreetingStyle.MINIMAL -> "${period.replaceFirstChar { it.uppercase() }}," to name
+            GreetingStyle.ENERGETIC -> when (h) {
+                in 5..11 -> "Ready for today," to "$name?"
+                in 12..16 -> "Keep going," to "$name!"
+                in 17..20 -> "Unwind nicely," to "$name"
+                else -> "Rest easy," to "$name"
+            }
+        }
+    }
+}

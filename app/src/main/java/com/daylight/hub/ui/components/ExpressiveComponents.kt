@@ -1,0 +1,933 @@
+package com.daylight.hub.ui.components
+
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeOff
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AirplanemodeActive
+import androidx.compose.material.icons.rounded.AirplanemodeInactive
+import androidx.compose.material.icons.rounded.Alarm
+import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.BatteryChargingFull
+import androidx.compose.material.icons.rounded.BatteryStd
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.BluetoothDisabled
+import androidx.compose.material.icons.rounded.Brightness6
+import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.Calculate
+import androidx.compose.material.icons.rounded.CalendarToday
+import androidx.compose.material.icons.rounded.Call
+import androidx.compose.material.icons.rounded.CameraAlt
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.FlashlightOff
+import androidx.compose.material.icons.rounded.FlashlightOn
+import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SignalCellularAlt
+import androidx.compose.material.icons.rounded.SignalCellularOff
+import androidx.compose.material.icons.rounded.Vibration
+import androidx.compose.material.icons.rounded.Wifi
+import androidx.compose.material.icons.rounded.WifiOff
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextFieldColors
+import androidx.compose.material3.contentColorFor
+import androidx.compose.material3.ripple
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.daylight.hub.data.AppIconShape
+import com.daylight.hub.data.AppTab
+import com.daylight.hub.data.DeviceStatusSnapshot
+import com.daylight.hub.data.QuickActionType
+import com.daylight.hub.data.ShortcutLayoutStyle
+import com.daylight.hub.ui.theme.LocalDaylightColors
+
+data class MotionConfig(
+    val hapticsEnabled: Boolean = true,
+    val responsiveMotion: Boolean = true
+)
+
+val LocalMotionConfig = compositionLocalOf { MotionConfig() }
+
+object CrispMotion {
+    fun pressScaleSpec(smooth: Boolean) = if (smooth) {
+        spring<Float>(dampingRatio = 0.86f, stiffness = 960f)
+    } else {
+        tween<Float>(durationMillis = 70)
+    }
+
+    fun slideDpSpec(smooth: Boolean) = if (smooth) {
+        spring<Dp>(dampingRatio = 0.9f, stiffness = 680f)
+    } else {
+        tween<Dp>(durationMillis = 120, easing = FastOutSlowInEasing)
+    }
+}
+
+class ExpressiveHaptics(
+    private val view: android.view.View,
+    private val enabled: Boolean
+) {
+    fun tick() {
+        if (!enabled) return
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            HapticFeedbackConstants.CLOCK_TICK
+        } else {
+            HapticFeedbackConstants.VIRTUAL_KEY
+        }
+        view.performHapticFeedback(constant)
+    }
+
+    fun confirm() {
+        if (!enabled) return
+        val constant = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            HapticFeedbackConstants.CONFIRM
+        } else {
+            HapticFeedbackConstants.VIRTUAL_KEY
+        }
+        view.performHapticFeedback(constant)
+    }
+
+    fun longPress() {
+        if (!enabled) return
+        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+    }
+}
+
+@Composable
+fun rememberExpressiveHaptics(): ExpressiveHaptics {
+    val view = LocalView.current
+    val motion = LocalMotionConfig.current
+    return remember(view, motion.hapticsEnabled) {
+        ExpressiveHaptics(view, motion.hapticsEnabled)
+    }
+}
+
+@Composable
+fun ProvideMotionConfig(
+    hapticsEnabled: Boolean,
+    responsiveMotion: Boolean,
+    content: @Composable () -> Unit
+) {
+    CompositionLocalProvider(
+        LocalMotionConfig provides MotionConfig(hapticsEnabled, responsiveMotion),
+        content = content
+    )
+}
+
+private val CachedSquircleShape = RoundedCornerShape(percent = 28)
+private val CachedRoundedShape = RoundedCornerShape(percent = 20)
+private val CachedTeardropShape = RoundedCornerShape(
+    topStartPercent = 50,
+    topEndPercent = 50,
+    bottomEndPercent = 50,
+    bottomStartPercent = 12
+)
+private val CachedPebbleShape = RoundedCornerShape(
+    topStartPercent = 42,
+    topEndPercent = 28,
+    bottomEndPercent = 42,
+    bottomStartPercent = 28
+)
+
+fun shapeForAppIcon(shape: AppIconShape): Shape = when (shape) {
+    AppIconShape.ORIGINAL -> RectangleShape
+    AppIconShape.SQUIRCLE -> CachedSquircleShape
+    AppIconShape.CIRCLE -> CircleShape
+    AppIconShape.ROUNDED -> CachedRoundedShape
+    AppIconShape.TEARDROP -> CachedTeardropShape
+    AppIconShape.PEBBLE -> CachedPebbleShape
+}
+
+fun quickActionIcon(type: QuickActionType, status: DeviceStatusSnapshot = DeviceStatusSnapshot()): ImageVector = when (type) {
+    QuickActionType.EMPTY -> Icons.Rounded.Add
+    QuickActionType.DISCOVER -> Icons.Rounded.Explore
+    QuickActionType.REMINDERS -> Icons.Rounded.CalendarToday
+    QuickActionType.MUSIC -> Icons.Rounded.MusicNote
+    QuickActionType.MESSAGES -> Icons.Rounded.ChatBubbleOutline
+    QuickActionType.PHONE -> Icons.Rounded.Call
+    QuickActionType.SEARCH -> Icons.Rounded.Search
+    QuickActionType.CAMERA -> Icons.Rounded.CameraAlt
+    QuickActionType.BROWSER -> Icons.Rounded.Language
+    QuickActionType.MAPS -> Icons.Rounded.Map
+    QuickActionType.CLOCK -> Icons.Rounded.Alarm
+    QuickActionType.CALCULATOR -> Icons.Rounded.Calculate
+    QuickActionType.CALENDAR -> Icons.Rounded.CalendarToday
+    QuickActionType.SETTINGS -> Icons.Rounded.Settings
+    QuickActionType.WIFI -> if (status.isWifiEnabled || status.isWifiConnected) Icons.Rounded.Wifi else Icons.Rounded.WifiOff
+    QuickActionType.BLUETOOTH -> if (status.isBluetoothEnabled) Icons.Rounded.Bluetooth else Icons.Rounded.BluetoothDisabled
+    QuickActionType.AIRPLANE -> if (status.isAirplaneModeOn) Icons.Rounded.AirplanemodeActive else Icons.Rounded.AirplanemodeInactive
+    QuickActionType.DATA -> if (status.isMobileDataOn) Icons.Rounded.SignalCellularAlt else Icons.Rounded.SignalCellularOff
+    QuickActionType.FLASHLIGHT -> if (status.isFlashlightOn) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff
+    QuickActionType.SOUND -> when (status.soundMode) {
+        com.daylight.hub.data.SoundMode.VIBRATE -> Icons.Rounded.Vibration
+        com.daylight.hub.data.SoundMode.SILENT -> Icons.AutoMirrored.Rounded.VolumeOff
+        com.daylight.hub.data.SoundMode.RING -> Icons.AutoMirrored.Rounded.VolumeUp
+    }
+    QuickActionType.DISPLAY -> if (status.isAutoBrightness) Icons.Rounded.BrightnessAuto else Icons.Rounded.Brightness6
+    QuickActionType.BATTERY -> if (status.isCharging) Icons.Rounded.BatteryChargingFull else Icons.Rounded.BatteryStd
+    QuickActionType.CUSTOM_APP -> Icons.Rounded.Apps
+}
+
+fun soundModeLabel(status: DeviceStatusSnapshot): String = status.soundMode.label
+
+@Composable
+fun daylightTextFieldColors(
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    borderless: Boolean = false
+): TextFieldColors {
+    val cs = MaterialTheme.colorScheme
+    return OutlinedTextFieldDefaults.colors(
+        focusedTextColor = cs.onSurface,
+        unfocusedTextColor = cs.onSurface,
+        disabledTextColor = cs.onSurface.copy(alpha = 0.5f),
+        focusedContainerColor = if (borderless) containerColor else Color.Transparent,
+        unfocusedContainerColor = if (borderless) containerColor else Color.Transparent,
+        cursorColor = cs.primary,
+        focusedBorderColor = if (borderless) Color.Transparent else cs.primary,
+        unfocusedBorderColor = if (borderless) Color.Transparent else cs.outline,
+        focusedLabelColor = cs.primary,
+        unfocusedLabelColor = cs.onSurfaceVariant,
+        focusedPlaceholderColor = cs.onSurfaceVariant.copy(alpha = 0.78f),
+        unfocusedPlaceholderColor = cs.onSurfaceVariant.copy(alpha = 0.78f),
+        focusedLeadingIconColor = cs.onSurfaceVariant,
+        unfocusedLeadingIconColor = cs.onSurfaceVariant,
+        focusedTrailingIconColor = cs.onSurfaceVariant,
+        unfocusedTrailingIconColor = cs.onSurfaceVariant
+    )
+}
+
+fun isShortcutToggleActive(type: QuickActionType, status: DeviceStatusSnapshot): Boolean = when (type) {
+    QuickActionType.WIFI -> status.isWifiEnabled || status.isWifiConnected
+    QuickActionType.BLUETOOTH -> status.isBluetoothEnabled
+    QuickActionType.AIRPLANE -> status.isAirplaneModeOn
+    QuickActionType.DATA -> status.isMobileDataOn
+    QuickActionType.FLASHLIGHT -> status.isFlashlightOn
+    QuickActionType.SOUND -> status.soundMode != com.daylight.hub.data.SoundMode.RING
+    QuickActionType.DISPLAY -> status.isAutoBrightness
+    QuickActionType.BATTERY -> status.isCharging
+    else -> false
+}
+
+// Full native or 3rd-party icon-pack icon with ZERO extra background box behind it!
+@Composable
+fun FullAppIcon(
+    bitmap: ImageBitmap?,
+    fallbackLabel: String,
+    iconShape: AppIconShape,
+    size: Dp,
+    modifier: Modifier = Modifier
+) {
+    val clipShape = shapeForAppIcon(iconShape)
+    if (bitmap != null) {
+        Image(
+            bitmap = bitmap,
+            contentDescription = fallbackLabel,
+            contentScale = ContentScale.Crop,
+            modifier = modifier
+                .size(size)
+                .then(if (iconShape == AppIconShape.ORIGINAL) Modifier else Modifier.clip(clipShape))
+        )
+    } else {
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(if (iconShape == AppIconShape.ORIGINAL) CircleShape else clipShape)
+                .background(MaterialTheme.colorScheme.primaryContainer),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = fallbackLabel.take(1).uppercase(),
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onPrimaryContainer
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ShortcutTile(
+    label: String,
+    icon: ImageVector,
+    containerColor: Color,
+    contentColor: Color,
+    layoutStyle: ShortcutLayoutStyle,
+    showLabel: Boolean,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    iconSizeDp: Dp = 60.dp,
+    appIconBitmap: ImageBitmap? = null,
+    appIconShape: AppIconShape = AppIconShape.ORIGINAL,
+    isEmptySlot: Boolean = false,
+    enableClick: Boolean = true
+) {
+    val motion = LocalMotionConfig.current
+    val haptics = rememberExpressiveHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.92f else 1f,
+        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+        label = "shortcutScale"
+    )
+
+    val animatedContainerColor by animateColorAsState(
+        targetValue = if (isEmptySlot) containerColor.copy(alpha = 0.45f) else containerColor,
+        animationSpec = tween(durationMillis = 180),
+        label = "shortcutBg"
+    )
+    val animatedContentColor by animateColorAsState(
+        targetValue = if (isEmptySlot) contentColor.copy(alpha = 0.55f) else contentColor,
+        animationSpec = tween(durationMillis = 180),
+        label = "shortcutFg"
+    )
+
+    val isCustomApp = appIconBitmap != null
+
+    if (layoutStyle == ShortcutLayoutStyle.PILL) {
+        // Horizontal pill layout (compact side-by-side icon + label!)
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(54.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(CircleShape)
+                .background(animatedContainerColor)
+                .then(
+                    if (enableClick) {
+                        Modifier.combinedClickable(
+                            interactionSource = interactionSource,
+                            indication = ripple(bounded = true, color = animatedContentColor.copy(alpha = 0.18f)),
+                            onClick = {
+                                haptics.tick()
+                                onClick()
+                            },
+                            onLongClick = {
+                                haptics.longPress()
+                                onLongClick()
+                            }
+                        )
+                    } else Modifier
+                )
+                .padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Start
+        ) {
+            if (isCustomApp) {
+                FullAppIcon(
+                    bitmap = appIconBitmap,
+                    fallbackLabel = label,
+                    iconShape = appIconShape,
+                    size = 32.dp
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = animatedContentColor,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            if (showLabel) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                    color = if (isEmptySlot) animatedContentColor else MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        return
+    }
+
+    val tileShape = when (layoutStyle) {
+        ShortcutLayoutStyle.CIRCLE -> CircleShape
+        ShortcutLayoutStyle.SQUIRCLE -> RoundedCornerShape(percent = 30)
+        ShortcutLayoutStyle.MINIMAL -> RoundedCornerShape(16.dp)
+        ShortcutLayoutStyle.PILL -> CircleShape
+    }
+
+    Column(
+        modifier = modifier,
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        Box(
+            modifier = Modifier
+                .size(iconSizeDp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .then(
+                    when {
+                        isCustomApp -> Modifier // Zero background box behind real app icons!
+                        layoutStyle == ShortcutLayoutStyle.MINIMAL && !isEmptySlot -> Modifier
+                        else -> Modifier
+                            .clip(tileShape)
+                            .background(animatedContainerColor)
+                    }
+                )
+                .then(
+                    if (enableClick) {
+                        Modifier.combinedClickable(
+                            interactionSource = interactionSource,
+                            indication = if (isCustomApp || layoutStyle == ShortcutLayoutStyle.MINIMAL) null
+                            else ripple(bounded = true, color = animatedContentColor.copy(alpha = 0.2f)),
+                            onClick = {
+                                haptics.tick()
+                                onClick()
+                            },
+                            onLongClick = {
+                                haptics.longPress()
+                                onLongClick()
+                            }
+                        )
+                    } else Modifier
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isCustomApp) {
+                FullAppIcon(
+                    bitmap = appIconBitmap,
+                    fallbackLabel = label,
+                    iconShape = appIconShape,
+                    size = iconSizeDp
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = label,
+                    tint = animatedContentColor,
+                    modifier = Modifier.size(if (layoutStyle == ShortcutLayoutStyle.MINIMAL) 27.dp else 25.dp)
+                )
+            }
+        }
+        if (showLabel) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontSize = 11.5.sp
+                ),
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = if (isEmptySlot) 0.55f else 1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+fun ExpressivePillButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    leadingIcon: ImageVector? = null,
+    containerColor: Color = MaterialTheme.colorScheme.primary,
+    contentColor: Color = MaterialTheme.colorScheme.onPrimary,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 12.dp)
+) {
+    val motion = LocalMotionConfig.current
+    val haptics = rememberExpressiveHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && enabled) 0.95f else 1f,
+        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+        label = "pillBtnScale"
+    )
+    val bg by animateColorAsState(
+        targetValue = if (enabled) containerColor else containerColor.copy(alpha = 0.45f),
+        animationSpec = tween(120),
+        label = "pillBtnBg"
+    )
+
+    Surface(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(CircleShape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true, color = contentColor.copy(alpha = 0.2f)),
+                onClick = {
+                    haptics.confirm()
+                    onClick()
+                }
+            ),
+        shape = CircleShape,
+        color = bg,
+        contentColor = if (enabled) contentColor else contentColor.copy(alpha = 0.7f)
+    ) {
+        Row(
+            modifier = Modifier.padding(contentPadding),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(7.dp))
+            }
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                maxLines = 1
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ExpressiveSurfaceCard(
+    modifier: Modifier = Modifier,
+    containerColor: Color = LocalDaylightColors.current.cardElevatedBg,
+    cornerRadius: Dp = 24.dp,
+    onClick: (() -> Unit)? = null,
+    onLongClick: (() -> Unit)? = null,
+    content: @Composable () -> Unit
+) {
+    val motion = LocalMotionConfig.current
+    val haptics = rememberExpressiveHaptics()
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && onClick != null) 0.975f else 1f,
+        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+        label = "cardScale"
+    )
+
+    val shape = RoundedCornerShape(cornerRadius)
+    val clickMod = if (onClick != null) {
+        Modifier.combinedClickable(
+            interactionSource = interactionSource,
+            indication = ripple(bounded = true),
+            onClick = {
+                haptics.tick()
+                onClick()
+            },
+            onLongClick = onLongClick?.let { cb ->
+                {
+                    haptics.longPress()
+                    cb()
+                }
+            }
+        )
+    } else Modifier
+
+    Surface(
+        modifier = modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .then(clickMod),
+        shape = shape,
+        color = containerColor,
+        contentColor = MaterialTheme.colorScheme.contentColorFor(containerColor).let {
+            if (it != Color.Unspecified) it
+            else if (containerColor.luminance() > 0.45f) Color(0xFF1C1915) else Color(0xFFF2ECE4)
+        }
+    ) {
+        content()
+    }
+}
+
+@Composable
+fun ExpressiveCheckbox(
+    checked: Boolean,
+    tintColor: Color,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val motion = LocalMotionConfig.current
+    val haptics = rememberExpressiveHaptics()
+
+    val bgColor by animateColorAsState(
+        targetValue = if (checked) tintColor else Color.Transparent,
+        animationSpec = tween(140),
+        label = "checkBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (checked) tintColor else MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+        animationSpec = tween(140),
+        label = "checkBorder"
+    )
+    val iconScale by animateFloatAsState(
+        targetValue = if (checked) 1f else 0f,
+        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+        label = "checkMark"
+    )
+    val checkTint = MaterialTheme.colorScheme.contentColorFor(tintColor).let {
+        if (it != Color.Unspecified) it
+        else if (tintColor.luminance() > 0.45f) Color(0xFF1A1714) else Color.White
+    }
+
+    Box(
+        modifier = modifier
+            .size(26.dp)
+            .clip(CircleShape)
+            .background(bgColor)
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = ripple(bounded = false, radius = 20.dp),
+                onClick = {
+                    if (checked) haptics.tick() else haptics.confirm()
+                    onToggle()
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        androidx.compose.foundation.Canvas(modifier = Modifier.fillMaxSize()) {
+            val stroke = 2.dp.toPx()
+            drawCircle(
+                color = borderColor,
+                radius = (size.minDimension - stroke) / 2f,
+                style = androidx.compose.ui.graphics.drawscope.Stroke(width = stroke)
+            )
+        }
+        Icon(
+            imageVector = Icons.Rounded.Check,
+            contentDescription = if (checked) "Completed" else "Mark done",
+            tint = checkTint,
+            modifier = Modifier
+                .size(15.dp)
+                .graphicsLayer {
+                    scaleX = iconScale
+                    scaleY = iconScale
+                }
+        )
+    }
+}
+
+@Composable
+fun <T> ExpressiveSegmentedControl(
+    options: List<T>,
+    selectedOption: T,
+    labelFor: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val motion = LocalMotionConfig.current
+    val haptics = rememberExpressiveHaptics()
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val selectedIndex = options.indexOf(selectedOption).coerceAtLeast(0)
+
+    BoxWithConstraints(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(44.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+            .padding(4.dp)
+    ) {
+        val segmentWidth = maxWidth / options.size
+        val segmentWidthPx = with(density) { segmentWidth.toPx() }
+        val indicatorTx by animateFloatAsState(
+            targetValue = segmentWidthPx * selectedIndex,
+            animationSpec = if (motion.responsiveMotion) {
+                spring(dampingRatio = 0.9f, stiffness = 680f)
+            } else {
+                tween(durationMillis = 120, easing = FastOutSlowInEasing)
+            },
+            label = "segOffsetPx"
+        )
+
+        Box(
+            modifier = Modifier
+                .graphicsLayer { translationX = indicatorTx }
+                .width(segmentWidth)
+                .fillMaxHeight()
+                .clip(RoundedCornerShape(18.dp))
+                .background(MaterialTheme.colorScheme.primaryContainer)
+        )
+
+        Row(modifier = Modifier.fillMaxWidth()) {
+            options.forEach { option ->
+                val isSelected = option == selectedOption
+                val textColor by animateColorAsState(
+                    targetValue = if (isSelected) {
+                        MaterialTheme.colorScheme.onPrimaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    animationSpec = tween(140),
+                    label = "segText"
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {
+                                if (!isSelected) {
+                                    haptics.tick()
+                                    onSelect(option)
+                                }
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = labelFor(option),
+                        style = MaterialTheme.typography.labelLarge.copy(
+                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                        ),
+                        color = textColor,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
+// Flat Material You Floating Pill Dock + Context-Aware Search / Plus Button
+@Composable
+fun FloatingPillFooter(
+    currentTab: AppTab,
+    pagerPositionProvider: () -> Float,
+    onSelectTab: (AppTab) -> Unit,
+    onActionClick: () -> Unit,
+    useTranslucentBg: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val motion = LocalMotionConfig.current
+    val haptics = rememberExpressiveHaptics()
+    val tabs = AppTab.entries
+
+    val capsuleBg = if (useTranslucentBg) {
+        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val activePillBg = MaterialTheme.colorScheme.secondaryContainer
+    val activeContent = MaterialTheme.colorScheme.onSecondaryContainer
+    val inactiveContent = MaterialTheme.colorScheme.onSurfaceVariant
+    val actionBg = if (useTranslucentBg) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
+    }
+    val actionFg = MaterialTheme.colorScheme.onPrimaryContainer
+
+    // Search button ONLY on Home & Settings; Plus button on Widgets & Discover!
+    val isSearchAction = currentTab == AppTab.HOME || currentTab == AppTab.SETTINGS
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .height(64.dp)
+                .clip(RoundedCornerShape(32.dp))
+                .background(capsuleBg)
+                .padding(5.dp)
+        ) {
+            val tabWidthPx = with(androidx.compose.ui.platform.LocalDensity.current) {
+                (maxWidth / tabs.size).toPx()
+            }
+
+            // Directly tracks HorizontalPager position via graphicsLayer (zero recomposition lag!)
+            Box(
+                modifier = Modifier
+                    .graphicsLayer {
+                        translationX = pagerPositionProvider().coerceIn(0f, (tabs.size - 1).toFloat()) * tabWidthPx
+                    }
+                    .width(maxWidth / tabs.size)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(27.dp))
+                    .background(activePillBg)
+            )
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                tabs.forEach { tab ->
+                    val isSelected = tab == currentTab
+                    val tint by animateColorAsState(
+                        targetValue = if (isSelected) activeContent else inactiveContent,
+                        animationSpec = tween(durationMillis = 160),
+                        label = "tabTint_${tab.name}"
+                    )
+
+                    val icon = when (tab) {
+                        AppTab.HOME -> if (isSelected) Icons.Rounded.Home else Icons.Outlined.Home
+                        AppTab.WIDGETS -> if (isSelected) Icons.Rounded.GridView else Icons.Outlined.GridView
+                        AppTab.DISCOVER -> if (isSelected) Icons.Rounded.Explore else Icons.Outlined.Explore
+                        AppTab.SETTINGS -> if (isSelected) Icons.Rounded.Settings else Icons.Outlined.Settings
+                    }
+
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(27.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = {
+                                    haptics.tick()
+                                    onSelectTab(tab)
+                                }
+                            ),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = tab.label,
+                            tint = tint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = tab.label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                fontSize = 10.5.sp
+                            ),
+                            color = tint,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // Right floating flat circle: Search on Home/Settings, Plus on Widgets/Discover
+        val actionInteraction = remember { MutableInteractionSource() }
+        val actionPressed by actionInteraction.collectIsPressedAsState()
+        val actionScale by animateFloatAsState(
+            targetValue = if (actionPressed) 0.90f else 1f,
+            animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+            label = "actionScale"
+        )
+        Box(
+            modifier = Modifier
+                .size(64.dp)
+                .graphicsLayer {
+                    scaleX = actionScale
+                    scaleY = actionScale
+                }
+                .clip(CircleShape)
+                .background(actionBg)
+                .clickable(
+                    interactionSource = actionInteraction,
+                    indication = ripple(bounded = true, color = actionFg.copy(alpha = 0.2f)),
+                    onClick = {
+                        haptics.confirm()
+                        onActionClick()
+                    }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            androidx.compose.animation.AnimatedContent(
+                targetState = isSearchAction,
+                label = "footerActionIcon"
+            ) { showSearch ->
+                Icon(
+                    imageVector = if (showSearch) Icons.Rounded.Search else Icons.Rounded.Add,
+                    contentDescription = if (showSearch) "Search" else "Add",
+                    tint = actionFg,
+                    modifier = Modifier.size(if (showSearch) 26.dp else 28.dp)
+                )
+            }
+        }
+    }
+}
