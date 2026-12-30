@@ -279,12 +279,8 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        // Pressing Home returns to Home; returning from Recent Apps keeps the current screen
-        val fromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
-        if (!fromHistory && intent.hasCategory(Intent.CATEGORY_HOME)) {
-            shouldResetToHomeOnStart = false
-            vm.returnToHome()
-        }
+        // Preserve the launcher's currently active page and state when Android sends
+        // CATEGORY_HOME during Recent Apps opening/returning (gesture nav & OEM Quickstep).
     }
 
     override fun onStart() {

@@ -1,5 +1,6 @@
 package com.daylight.hub.ui.screens
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.expandVertically
@@ -46,6 +47,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -80,11 +82,13 @@ import com.daylight.hub.data.QuickActionType
 import com.daylight.hub.data.ShortcutLayoutStyle
 import com.daylight.hub.data.WallpaperMode
 import com.daylight.hub.ui.components.ExpressivePillButton
+import com.daylight.hub.ui.components.LocalMotionConfig
 import com.daylight.hub.ui.components.ShortcutTile
 import com.daylight.hub.ui.components.isShortcutToggleActive
 import com.daylight.hub.ui.components.quickActionIcon
 import com.daylight.hub.ui.components.rememberExpressiveHaptics
 import com.daylight.hub.ui.theme.LocalDaylightColors
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 @Composable
@@ -103,6 +107,7 @@ fun HomeScreen(
     modifier: Modifier = Modifier
 ) {
     val extra = LocalDaylightColors.current
+    val motion = LocalMotionConfig.current
     val haptics = rememberExpressiveHaptics()
     val isEditing = state.isEditingShortcuts
 
@@ -121,13 +126,15 @@ fun HomeScreen(
     var dragOriginRect by remember { mutableStateOf<Rect?>(null) }
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var hoveredTargetSlot by remember { mutableStateOf<Int?>(null) }
+    var lastDropCommitted by remember { mutableStateOf(false) }
 
-    androidx.compose.runtime.LaunchedEffect(isEditing) {
+    LaunchedEffect(isEditing) {
         if (!isEditing) {
             draggingSlot = null
             dragOriginRect = null
             hoveredTargetSlot = null
             dragOffset = Offset.Zero
+            lastDropCommitted = false
         }
     }
 
@@ -224,7 +231,7 @@ fun HomeScreen(
     val rowGap = if (state.shortcutLayoutStyle == ShortcutLayoutStyle.PILL) 10.dp else 20.dp
     val colGap = if (state.shortcutLayoutStyle == ShortcutLayoutStyle.PILL) 10.dp else 6.dp
 
-    androidx.compose.runtime.LaunchedEffect(cols, rows) {
+    LaunchedEffect(cols, rows) {
         val total = cols * rows
         slotBounds.keys.filter { it >= total }.forEach { slotBounds.remove(it) }
     }
@@ -294,6 +301,9 @@ fun HomeScreen(
 
             Spacer(modifier = Modifier.height(20.dp))
 
+            val activeFrom = draggingSlot
+            val activeTarget = hoveredTargetSlot
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -306,8 +316,12 @@ fun HomeScreen(
 
                 Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
                     for (r in 0 until rows) {
+                        val rowHasSlidingItem = activeFrom != null && activeTarget != null && activeTarget != activeFrom &&
+                            (activeTarget / cols) == r
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .zIndex(if (rowHasSlidingItem) 5f else 0f),
                             horizontalArrangement = Arrangement.spacedBy(colGap),
                             verticalAlignment = Alignment.Top
                         ) {
@@ -332,11 +346,57 @@ fun HomeScreen(
                                     else -> slot.label
                                 }
 
-                                val isBeingDragged = draggingSlot == slotIndex
+                                val isBeingDragged = activeFrom == slotIndex
+                                val displaySlot = if (activeFrom != null && activeTarget != null && activeTarget != activeFrom && slotIndex == activeTarget) {
+                                    activeFrom
+                                } else {
+                                    slotIndex
+                                }
+                                val isSliding = displaySlot != slotIndex
+                                val myRect = slotBounds[slotIndex]
+                                val destRect = slotBounds[displaySlot]
+                                val targetTx = if (activeFrom != null && !isBeingDragged && myRect != null && destRect != null) {
+                                    destRect.left - myRect.left
+                                } else 0f
+                                val targetTy = if (activeFrom != null && !isBeingDragged && myRect != null && destRect != null) {
+                                    destRect.top - myRect.top
+                                } else 0f
+
+                                // Smooth non-bouncy GPU slide matching WidgetsScreen's widget motion
+                                val slideX = remember(slotIndex) { Animatable(0f) }
+                                val slideY = remember(slotIndex) { Animatable(0f) }
+                                LaunchedEffect(activeFrom != null, targetTx, targetTy, motion.responsiveMotion) {
+                                    if (activeFrom == null) {
+                                        if (lastDropCommitted) {
+                                            slideX.snapTo(0f)
+                                            slideY.snapTo(0f)
+                                        } else {
+                                            val returnSpec = if (motion.responsiveMotion) {
+                                                spring<Float>(dampingRatio = 0.92f, stiffness = 480f)
+                                            } else {
+                                                tween<Float>(durationMillis = 160, easing = FastOutSlowInEasing)
+                                            }
+                                            launch { slideX.animateTo(0f, returnSpec) }
+                                            launch { slideY.animateTo(0f, returnSpec) }
+                                        }
+                                    } else if (!isBeingDragged) {
+                                        val moveSpec = if (motion.responsiveMotion) {
+                                            spring<Float>(dampingRatio = 0.92f, stiffness = 480f)
+                                        } else {
+                                            tween<Float>(durationMillis = 160, easing = FastOutSlowInEasing)
+                                        }
+                                        launch { slideX.animateTo(targetTx, moveSpec) }
+                                        launch { slideY.animateTo(targetTy, moveSpec) }
+                                    } else {
+                                        slideX.snapTo(0f)
+                                        slideY.snapTo(0f)
+                                    }
+                                }
 
                                 Box(
                                     modifier = Modifier
                                         .weight(1f)
+                                        .zIndex(if (isSliding) 5f else 1f)
                                         .onGloballyPositioned { coords ->
                                             slotBounds[slotIndex] = coords.boundsInRoot()
                                         }
@@ -347,6 +407,7 @@ fun HomeScreen(
                                                         detectDragGestures(
                                                             onDragStart = {
                                                                 haptics.tick()
+                                                                lastDropCommitted = false
                                                                 draggingSlot = slotIndex
                                                                 dragOriginRect = slotBounds[slotIndex]
                                                                 dragOffset = Offset.Zero
@@ -358,20 +419,39 @@ fun HomeScreen(
                                                                 val originRect = dragOriginRect ?: slotBounds[slotIndex]
                                                                 if (originRect != null) {
                                                                     val center = originRect.center + dragOffset
-                                                                    val hit = slotBounds.entries.firstOrNull { (idx, rect) ->
-                                                                        idx < cols * rows && rect.contains(center)
-                                                                    }?.key
-                                                                    if (hit != hoveredTargetSlot) {
-                                                                        if (hit != null && hit != slotIndex) haptics.tick()
-                                                                        hoveredTargetSlot = hit
+                                                                    val validEntries = slotBounds.entries.filter { it.key < cols * rows }
+                                                                    if (validEntries.isNotEmpty()) {
+                                                                        val padX = with(density) { 18.dp.toPx() }
+                                                                        val padY = with(density) { 26.dp.toPx() }
+                                                                        val minL = validEntries.minOf { it.value.left } - padX
+                                                                        val maxR = validEntries.maxOf { it.value.right } + padX
+                                                                        val minT = validEntries.minOf { it.value.top } - padY
+                                                                        val maxB = validEntries.maxOf { it.value.bottom } + padY
+                                                                        val insideGrid = center.x in minL..maxR && center.y in minT..maxB
+                                                                        val hit = if (insideGrid) {
+                                                                            validEntries.minByOrNull { (_, rect) ->
+                                                                                val dx = center.x - rect.center.x
+                                                                                val dy = center.y - rect.center.y
+                                                                                dx * dx + dy * dy
+                                                                            }?.key
+                                                                        } else {
+                                                                            null
+                                                                        }
+                                                                        if (hit != hoveredTargetSlot) {
+                                                                            if (hit != null && hit != slotIndex) haptics.tick()
+                                                                            hoveredTargetSlot = hit
+                                                                        }
                                                                     }
                                                                 }
                                                             },
                                                             onDragEnd = {
                                                                 val target = hoveredTargetSlot
                                                                 if (target != null && target != slotIndex) {
+                                                                    lastDropCommitted = true
                                                                     haptics.confirm()
                                                                     latestOnSwapSlots.value(slotIndex, target)
+                                                                } else {
+                                                                    lastDropCommitted = false
                                                                 }
                                                                 draggingSlot = null
                                                                 dragOriginRect = null
@@ -379,6 +459,7 @@ fun HomeScreen(
                                                                 hoveredTargetSlot = null
                                                             },
                                                             onDragCancel = {
+                                                                lastDropCommitted = false
                                                                 draggingSlot = null
                                                                 dragOriginRect = null
                                                                 dragOffset = Offset.Zero
@@ -411,6 +492,8 @@ fun HomeScreen(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .graphicsLayer {
+                                                translationX = slideX.value
+                                                translationY = slideY.value
                                                 alpha = if (isBeingDragged) 0f else 1f
                                             },
                                         contentAlignment = Alignment.TopCenter

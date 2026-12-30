@@ -612,6 +612,26 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun moveShortcut(fromIndex: Int, toIndex: Int) {
+        if (fromIndex == toIndex) return
+        _state.update { current ->
+            val maxSlots = current.shortcutColumns * current.shortcutRows
+            if (fromIndex !in 0 until maxSlots || toIndex !in 0 until maxSlots) return@update current
+            val updated = current.shortcuts.map { slot ->
+                when {
+                    slot.slotIndex == fromIndex -> slot.copy(slotIndex = toIndex)
+                    toIndex > fromIndex && slot.slotIndex in (fromIndex + 1)..toIndex ->
+                        slot.copy(slotIndex = slot.slotIndex - 1)
+                    toIndex < fromIndex && slot.slotIndex in toIndex until fromIndex ->
+                        slot.copy(slotIndex = slot.slotIndex + 1)
+                    else -> slot
+                }
+            }.sortedBy { it.slotIndex }
+            repository.saveShortcuts(updated)
+            current.copy(shortcuts = updated)
+        }
+    }
+
     fun removeShortcut(slotIndex: Int) {
         _state.update { current ->
             val updated = current.shortcuts.filterNot { it.slotIndex == slotIndex }
