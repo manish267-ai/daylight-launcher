@@ -132,6 +132,19 @@ enum class WidgetSize(val displayName: String, val heightDp: Int) {
     LARGE("Tall", 270)
 }
 
+enum class IconWidgetShape(val displayName: String) {
+    COOKIE_7("Cookie 7"),
+    CIRCLE("Circle"),
+    CLOVER_4("Clover"),
+    ARCH("Arch"),
+    COOKIE_9("Cookie 9"),
+    SQUIRCLE("Squircle"),
+    SOFT_BURST("Burst"),
+    FLOWER("Flower"),
+    DIAMOND("Gem"),
+    PILL("Pill")
+}
+
 @Immutable
 data class LauncherWidget(
     val id: String,
@@ -141,8 +154,20 @@ data class LauncherWidget(
     val spanX: Int = 4,
     val spanY: Int = 2,
     val cellX: Int = 0,
-    val cellY: Int = 0
-)
+    val cellY: Int = 0,
+    val iconPackage: String? = null,
+    val iconShape: IconWidgetShape = IconWidgetShape.COOKIE_7,
+    val shortcutId: String? = null
+) {
+    val isShortcutWidget: Boolean
+        get() = !iconPackage.isNullOrBlank() && !shortcutId.isNullOrBlank()
+
+    val isIconWidget: Boolean
+        get() = !iconPackage.isNullOrBlank() && shortcutId.isNullOrBlank()
+
+    val isExpressiveTileWidget: Boolean
+        get() = !iconPackage.isNullOrBlank()
+}
 
 @Immutable
 data class WidgetProviderItem(
@@ -261,6 +286,7 @@ data class DaylightState(
     val customWallpaperBitmap: ImageBitmap? = null,
     val appIconShape: AppIconShape = AppIconShape.ORIGINAL,
     val selectedIconPackPackage: String? = null,
+    val matchIconPackToTheme: Boolean = false,
     val availableIconPacks: List<IconPackInfo> = emptyList(),
     // Home shortcuts grid & labels
     val shortcutColumns: Int = 4,

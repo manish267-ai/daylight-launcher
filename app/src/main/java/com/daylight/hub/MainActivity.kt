@@ -299,9 +299,6 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         vm.refreshDeviceStatus()
         vm.refreshGreetingTime()
-        if (vm.state.value.autoSyncFavicons) {
-            vm.syncMissingFavicons()
-        }
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -540,8 +537,10 @@ fun DaylightApp(
             }
     }
 
+    val sysDark = isSystemInDarkTheme()
+    LaunchedEffect(sysDark) { vm.onSystemDarkChanged(sysDark) }
     val isDark = when (state.themeMode) {
-        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.SYSTEM -> sysDark
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
     }
@@ -721,7 +720,9 @@ fun DaylightApp(
                                     val removed = vm.removeWidget(widget.id)
                                     if (removed != null && removed.appWidgetId != -1) onDeleteWidgetId(removed.appWidgetId)
                                 },
-                                onOpenDiscover = { scope.launch { pagerState.animateScrollToPage(AppTab.DISCOVER.ordinal) } }
+                                onOpenDiscover = { scope.launch { pagerState.animateScrollToPage(AppTab.DISCOVER.ordinal) } },
+                                onOpenApp = { pkg -> DeviceHelper.launchAppPackage(context, pkg) },
+                                onCycleIconWidgetShape = vm::cycleIconWidgetShape
                             )
 
                             AppTab.DISCOVER -> DiscoverScreen(
@@ -768,6 +769,7 @@ fun DaylightApp(
                     onGreetingStyleChange = vm::setGreetingStyle,
                     onPaletteChange = vm::setThemePalette,
                     onThemeModeChange = vm::setThemeMode,
+                    onMatchIconPackToThemeChange = vm::setMatchIconPackToTheme,
                     onWallpaperModeChange = vm::setWallpaperMode,
                     onPickGalleryWallpaper = onPickGalleryWallpaper,
                     onOpenSystemWallpaperPicker = {
@@ -777,7 +779,7 @@ fun DaylightApp(
                         }
                     },
                     onWallpaperScrimChange = vm::setWallpaperScrim,
-                    onOpenIconPackPicker = { vm.dismissSettingsCategory(); vm.openIconPackSheet() },
+                    onOpenIconPackPicker = { vm.openIconPackSheet() },
                     onIconShapeChange = vm::setAppIconShape,
                     onDrawerIconSizeChange = vm::setDrawerIconSize,
                     onShowDrawerLabelsChange = vm::setShowDrawerLabels,
@@ -845,7 +847,22 @@ fun DaylightApp(
                             DeviceHelper.shareAppApk(context, app.packageName, label)
                         }
                     },
-                    onPinAppToHome = { app, label -> vm.pinAppToHomeShortcut(app.packageName, label) },
+                    appWidgetManager = appWidgetManager,
+                    onAddIconWidget = { app, label ->
+                        vm.addAppIconWidget(app.packageName, label)
+                        vm.dismissSearchSheet()
+                        scope.launch { pagerState.animateScrollToPage(AppTab.WIDGETS.ordinal) }
+                    },
+                    onAddShortcutWidget = { app, sc ->
+                        vm.addAppShortcutWidget(app.packageName, sc.id, sc.label)
+                        vm.dismissSearchSheet()
+                        scope.launch { pagerState.animateScrollToPage(AppTab.WIDGETS.ordinal) }
+                    },
+                    onAddSystemWidget = { item ->
+                        vm.dismissSearchSheet()
+                        scope.launch { pagerState.animateScrollToPage(AppTab.WIDGETS.ordinal) }
+                        onBindSystemWidget(item)
+                    },
                     onHideApp = { app, label -> vm.hideApp(app.packageName, label) },
                     onRenameApp = { pkg, newName -> vm.renameApp(pkg, newName) },
                     onSetDefaultLauncher = onRequestDefaultLauncher,

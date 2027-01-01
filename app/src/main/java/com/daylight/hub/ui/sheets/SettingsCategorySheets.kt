@@ -670,6 +670,7 @@ fun SettingsCategorySheet(
     onGreetingStyleChange: (GreetingStyle) -> Unit,
     onPaletteChange: (ThemePalette) -> Unit,
     onThemeModeChange: (ThemeMode) -> Unit,
+    onMatchIconPackToThemeChange: (Boolean) -> Unit,
     onWallpaperModeChange: (WallpaperMode) -> Unit,
     onPickGalleryWallpaper: () -> Unit,
     onOpenSystemWallpaperPicker: () -> Unit,
@@ -736,6 +737,11 @@ fun SettingsCategorySheet(
         ) {
             when (category) {
                 SettingsCategory.APPEARANCE -> {
+                    val activePackName = if (state.selectedIconPackPackage.isNullOrBlank()) "System Default"
+                    else state.availableIconPacks.find { it.packageName == state.selectedIconPackPackage }?.label ?: "Custom"
+                    val hasThirdPartyPack = !state.selectedIconPackPackage.isNullOrBlank()
+                    val themeCardCount = if (hasThirdPartyPack) 4 else 3
+
                     M3SectionTitle("Theme")
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         M3PickerTile(
@@ -744,7 +750,7 @@ fun SettingsCategorySheet(
                             iconFg = MaterialTheme.colorScheme.onPrimaryContainer,
                             title = "Color palette",
                             selectedValue = paletteDisplayLabel(state.themePalette),
-                            shape = m3GroupItemShape(0, 2),
+                            shape = m3GroupItemShape(0, themeCardCount),
                             previewBadge = {
                                 M3PaletteSwatchCircle(palette = state.themePalette, sizeDp = 22)
                             },
@@ -756,9 +762,36 @@ fun SettingsCategorySheet(
                             iconFg = MaterialTheme.colorScheme.onSecondaryContainer,
                             title = "Theme mode",
                             selectedValue = state.themeMode.displayName,
-                            shape = m3GroupItemShape(1, 2),
+                            shape = m3GroupItemShape(1, themeCardCount),
                             onClick = { activePicker = ActivePicker.THEME_MODE }
                         )
+                        M3ListTile(
+                            icon = Icons.Rounded.Category,
+                            iconBg = MaterialTheme.colorScheme.primaryContainer,
+                            iconFg = MaterialTheme.colorScheme.onPrimaryContainer,
+                            title = "3rd-party icon pack",
+                            subtitle = "$activePackName • ${state.availableIconPacks.size} found",
+                            shape = m3GroupItemShape(2, themeCardCount),
+                            onClick = {
+                                haptics.tick()
+                                onOpenIconPackPicker()
+                            }
+                        )
+                        AnimatedVisibility(
+                            visible = hasThirdPartyPack,
+                            enter = fadeIn(tween(180)) + expandVertically(spring(dampingRatio = 0.85f, stiffness = 520f)),
+                            exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
+                        ) {
+                            M3SwitchTile(
+                                icon = Icons.Rounded.AutoAwesome,
+                                iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                                iconFg = MaterialTheme.colorScheme.onTertiaryContainer,
+                                title = "Unify icon colors",
+                                checked = state.matchIconPackToTheme,
+                                shape = m3GroupItemShape(3, 4),
+                                onCheckedChange = onMatchIconPackToThemeChange
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(20.dp))
@@ -1021,7 +1054,7 @@ fun SettingsCategorySheet(
                             iconBg = MaterialTheme.colorScheme.tertiaryContainer,
                             iconFg = MaterialTheme.colorScheme.onTertiaryContainer,
                             title = "Auto-sync site icons",
-                            subtitle = "Syncs quietly in the background for offline use",
+                            subtitle = "Syncs icon only when adding a new website",
                             checked = state.autoSyncFavicons,
                             shape = m3GroupItemShape(if (state.discoverMatchHomeLayout) 2 else 5, layoutItemsCount),
                             onCheckedChange = onAutoSyncFaviconsChange
@@ -1030,30 +1063,15 @@ fun SettingsCategorySheet(
                 }
 
                 SettingsCategory.ICONS -> {
-                    val activePackName = if (state.selectedIconPackPackage.isNullOrBlank()) "System Default"
-                    else state.availableIconPacks.find { it.packageName == state.selectedIconPackPackage }?.label ?: "Custom"
-
                     M3SectionTitle("Style")
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        M3ListTile(
-                            icon = Icons.Rounded.Category,
-                            iconBg = MaterialTheme.colorScheme.primaryContainer,
-                            iconFg = MaterialTheme.colorScheme.onPrimaryContainer,
-                            title = "3rd-party icon pack",
-                            subtitle = "$activePackName • ${state.availableIconPacks.size} found",
-                            shape = m3GroupItemShape(0, 2),
-                            onClick = {
-                                haptics.tick()
-                                onOpenIconPackPicker()
-                            }
-                        )
                         M3PickerTile(
                             icon = Icons.Rounded.Interests,
                             iconBg = MaterialTheme.colorScheme.secondaryContainer,
                             iconFg = MaterialTheme.colorScheme.onSecondaryContainer,
                             title = "Icon shape",
                             selectedValue = state.appIconShape.displayName,
-                            shape = m3GroupItemShape(1, 2),
+                            shape = m3GroupItemShape(0, 1),
                             previewBadge = {
                                 Box(
                                     modifier = Modifier
@@ -1529,8 +1547,11 @@ fun IconPickerSheet(
                             selected = selected,
                             onClick = { selectedPack = pack.packageName; query = "" },
                             label = { Text(pack.label, maxLines = 1) },
+                            border = null,
                             colors = FilterChipDefaults.filterChipColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                                 labelColor = MaterialTheme.colorScheme.onSurface,
+                                selectedContainerColor = MaterialTheme.colorScheme.secondaryContainer,
                                 selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer
                             ),
                             shape = CircleShape

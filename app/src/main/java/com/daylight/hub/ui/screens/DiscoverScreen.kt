@@ -90,6 +90,7 @@ import com.daylight.hub.ui.components.rememberExpressiveHaptics
 import com.daylight.hub.ui.components.shapeForAppIcon
 import com.daylight.hub.ui.sheets.WebsiteContextDialog
 import com.daylight.hub.ui.theme.LocalDaylightColors
+import com.daylight.hub.ui.theme.adaptiveContentColor
 import kotlinx.coroutines.delay
 
 // Browser-style homepage inspired by Google Chrome's New Tab Page.
@@ -868,7 +869,7 @@ private fun WebsiteShortcutTile(
                 Text(
                     text = title,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onBackground,
+                    color = adaptiveContentColor(pillContainerColor, preferred = MaterialTheme.colorScheme.onSurface),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

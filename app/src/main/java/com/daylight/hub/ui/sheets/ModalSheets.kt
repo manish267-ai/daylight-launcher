@@ -1,20 +1,30 @@
 package com.daylight.hub.ui.sheets
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -25,17 +35,20 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -43,7 +56,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import android.appwidget.AppWidgetManager
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.outlined.AddToHomeScreen
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.GridView
@@ -74,6 +90,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -91,12 +108,14 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
@@ -106,6 +125,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.daylight.hub.R
 import com.daylight.hub.data.AppIconShape
 import com.daylight.hub.data.AppShortcutItem
 import com.daylight.hub.data.AppShortcutsResult
@@ -118,11 +138,13 @@ import com.daylight.hub.data.QuickActionSlot
 import com.daylight.hub.data.QuickActionType
 import com.daylight.hub.data.SettingsDestination
 import com.daylight.hub.data.WidgetProviderItem
+import com.daylight.hub.ui.components.CrispMotion
 import com.daylight.hub.ui.components.DaylightSheetOverlay
 import com.daylight.hub.ui.components.ExpressivePillButton
 import com.daylight.hub.ui.components.ExpressiveSegmentedControl
 import com.daylight.hub.ui.components.ExpressiveSurfaceCard
 import com.daylight.hub.ui.components.FullAppIcon
+import com.daylight.hub.ui.components.LocalMotionConfig
 import com.daylight.hub.ui.components.daylightTextFieldColors
 import com.daylight.hub.ui.components.quickActionIcon
 import com.daylight.hub.ui.components.rememberExpressiveHaptics
@@ -336,15 +358,32 @@ fun SettingsSearchSheet(
     }
 }
 
+private fun m3MenuRowShape(index: Int, count: Int) = when {
+    count <= 1 -> RoundedCornerShape(20.dp)
+    index == 0 -> RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+    index == count - 1 -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 20.dp, bottomEnd = 20.dp)
+    else -> RoundedCornerShape(6.dp)
+}
+
+private fun m3MenuSegmentShape(index: Int, count: Int) = when {
+    count <= 1 -> RoundedCornerShape(20.dp)
+    index == 0 -> RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 6.dp, bottomEnd = 6.dp)
+    index == count - 1 -> RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 20.dp, bottomEnd = 20.dp)
+    else -> RoundedCornerShape(6.dp)
+}
+
 @Composable
 fun AppContextMenuDialog(
     app: InstalledAppInfo,
     displayLabel: String,
     iconShape: AppIconShape,
+    appWidgetManager: AppWidgetManager?,
     onEditIcon: () -> Unit,
     onShareApk: () -> Unit,
     onUninstall: () -> Unit,
-    onPinToHome: () -> Unit,
+    onAddIconWidget: () -> Unit,
+    onAddShortcutWidget: (AppShortcutItem) -> Unit,
+    onAddSystemWidget: (WidgetProviderItem) -> Unit,
     onAppInfo: () -> Unit,
     onHide: () -> Unit,
     onRenameRequest: () -> Unit,
@@ -353,17 +392,39 @@ fun AppContextMenuDialog(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val motion = LocalMotionConfig.current
     val haptics = rememberExpressiveHaptics()
     var result by remember(app.packageName) { mutableStateOf(AppShortcutsResult()) }
+    var showWidgetOptions by remember(app.packageName) { mutableStateOf(false) }
+    var appWidgets by remember(app.packageName) { mutableStateOf<List<WidgetProviderItem>>(emptyList()) }
+    var widgetsLoading by remember(app.packageName) { mutableStateOf(false) }
+    var widgetsLoaded by remember(app.packageName) { mutableStateOf(false) }
     val enterProgress = remember { Animatable(0f) }
+
+    val appVersion = remember(app.packageName) {
+        runCatching {
+            val pm = context.packageManager
+            val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                pm.getPackageInfo(
+                    app.packageName,
+                    android.content.pm.PackageManager.PackageInfoFlags.of(0)
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(app.packageName, 0)
+            }
+            info.versionName?.takeIf { it.isNotBlank() }?.let { "v$it" } ?: "App"
+        }.getOrDefault("App")
+    }
 
     LaunchedEffect(Unit) {
         enterProgress.animateTo(
             targetValue = 1f,
-            animationSpec = spring(
-                dampingRatio = Spring.DampingRatioNoBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            )
+            animationSpec = if (motion.responsiveMotion) {
+                spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium)
+            } else {
+                tween(durationMillis = 120)
+            }
         )
     }
 
@@ -373,8 +434,26 @@ fun AppContextMenuDialog(
         }
     }
 
+    LaunchedEffect(showWidgetOptions, app.packageName, appWidgetManager) {
+        if (showWidgetOptions && !widgetsLoaded) {
+            if (appWidgetManager == null) {
+                appWidgets = emptyList()
+                widgetsLoaded = true
+            } else {
+                widgetsLoading = true
+                appWidgets = withContext(Dispatchers.IO) {
+                    DeviceHelper.loadWidgetItemsForApp(context, appWidgetManager, app.packageName)
+                }
+                widgetsLoading = false
+                widgetsLoaded = true
+            }
+        }
+    }
+
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (showWidgetOptions) showWidgetOptions = false else onDismiss()
+        },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Box(
@@ -388,23 +467,19 @@ fun AppContextMenuDialog(
             contentAlignment = Alignment.Center
         ) {
             Surface(
-                shape = RoundedCornerShape(30.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 contentColor = MaterialTheme.colorScheme.onSurface,
                 shadowElevation = 10.dp,
                 tonalElevation = 0.dp,
-                border = androidx.compose.foundation.BorderStroke(
-                    width = 1.dp,
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
-                ),
                 modifier = Modifier
                     .padding(horizontal = 24.dp)
-                    .fillMaxWidth()
+                    .widthIn(min = 248.dp, max = 280.dp)
                     .graphicsLayer {
-                        val p = enterProgress.value.coerceIn(0f, 1f)
-                        scaleX = 0.94f + 0.06f * p
-                        scaleY = 0.94f + 0.06f * p
-                        alpha = p
+                        val p = enterProgress.value.coerceIn(0f, 1.08f)
+                        scaleX = 0.90f + 0.10f * p
+                        scaleY = 0.90f + 0.10f * p
+                        alpha = enterProgress.value.coerceIn(0f, 1f)
                     }
                     // Prevent empty taps inside the popup card from dismissing it
                     .clickable(
@@ -413,233 +488,699 @@ fun AppContextMenuDialog(
                         onClick = {}
                     )
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 16.dp)
-                ) {
-                    // Header row: editable app icon + title on left, tonal APK Share & Uninstall chips on right
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
+                AnimatedContent(
+                    targetState = showWidgetOptions,
+                    transitionSpec = {
+                        if (motion.responsiveMotion) {
+                            (fadeIn(tween(150)) + scaleIn(initialScale = 0.96f, animationSpec = tween(170))) togetherWith
+                                (fadeOut(tween(110)) + scaleOut(targetScale = 0.97f, animationSpec = tween(110)))
+                        } else {
+                            fadeIn(tween(80)) togetherWith fadeOut(tween(80))
+                        }
+                    },
+                    label = "ctxMenuView"
+                ) { inWidgetPicker ->
+                    if (!inWidgetPicker) {
+                        Column(
                             modifier = Modifier
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable {
-                                    haptics.tick()
-                                    onEditIcon()
-                                }
+                                .fillMaxWidth()
+                                .padding(14.dp)
                         ) {
-                            FullAppIcon(
-                                bitmap = app.iconBitmap,
-                                fallbackLabel = displayLabel,
-                                iconShape = iconShape,
-                                size = 46.dp
-                            )
-                            Box(
+                            // Header: Icon (with corner pencil badge), Name + inline pencil (rename), Version, tonal Uninstall badge
+                            Row(
                                 modifier = Modifier
-                                    .align(Alignment.BottomEnd)
-                                    .size(18.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primary),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .padding(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Edit,
-                                    contentDescription = "Change icon",
-                                    tint = MaterialTheme.colorScheme.onPrimary,
-                                    modifier = Modifier.size(11.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = displayLabel,
-                                style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 17.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "Tap icon to edit",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                .clickable {
-                                    haptics.tick()
-                                    onShareApk()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            ApkBadgeIcon(tint = MaterialTheme.colorScheme.onSurface)
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.errorContainer)
-                                .clickable {
-                                    haptics.tick()
-                                    onUninstall()
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.DeleteOutline,
-                                contentDescription = "Uninstall",
-                                tint = MaterialTheme.colorScheme.onErrorContainer,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    // 4 rounded Material You tonal action pills
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        ContextMenuActionTile(
-                            icon = Icons.Outlined.GridView,
-                            label = "Home",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptics.confirm()
-                                onPinToHome()
-                            }
-                        )
-                        ContextMenuActionTile(
-                            icon = Icons.Outlined.Info,
-                            label = "Info",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptics.tick()
-                                onAppInfo()
-                            }
-                        )
-                        ContextMenuActionTile(
-                            icon = Icons.Outlined.VisibilityOff,
-                            label = "Hide",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptics.tick()
-                                onHide()
-                            }
-                        )
-                        ContextMenuActionTile(
-                            icon = Icons.Outlined.Edit,
-                            label = "Rename",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                haptics.tick()
-                                onRenameRequest()
-                            }
-                        )
-                    }
-
-                    // Rounded tonal shortcut cards (zero harsh separator lines)
-                    if (result.shortcuts.isNotEmpty()) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            result.shortcuts.forEach { shortcut ->
-                                Row(
+                                Box(
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                        .clickable {
+                                        .size(50.dp)
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null
+                                        ) {
                                             haptics.tick()
-                                            onLaunchShortcut(shortcut)
+                                            onEditIcon()
                                         }
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    FullAppIcon(
+                                        bitmap = app.iconBitmap,
+                                        fallbackLabel = displayLabel,
+                                        iconShape = iconShape,
+                                        size = 48.dp,
+                                        modifier = Modifier.align(Alignment.Center)
+                                    )
                                     Box(
                                         modifier = Modifier
-                                            .size(34.dp)
+                                            .align(Alignment.BottomEnd)
+                                            .size(19.dp)
                                             .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                                            .background(MaterialTheme.colorScheme.primary)
+                                            .border(
+                                                width = 1.5.dp,
+                                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                                shape = CircleShape
+                                            ),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        if (shortcut.iconBitmap != null) {
-                                            Image(
-                                                bitmap = shortcut.iconBitmap,
-                                                contentDescription = shortcut.label,
-                                                contentScale = ContentScale.Crop,
-                                                modifier = Modifier.size(34.dp)
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Apps,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(18.dp)
+                                        Icon(
+                                            imageVector = Icons.Outlined.Edit,
+                                            contentDescription = "Change icon",
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(11.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                haptics.tick()
+                                                onRenameRequest()
+                                            }
+                                            .padding(vertical = 1.dp, horizontal = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = displayLabel,
+                                            style = MaterialTheme.typography.titleMedium.copy(
+                                                fontSize = 15.5.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            ),
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Icon(
+                                            imageVector = Icons.Outlined.Edit,
+                                            contentDescription = "Rename app",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = appVersion,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(start = 2.dp)
+                                    )
+                                }
+
+                                Spacer(modifier = Modifier.width(6.dp))
+
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.errorContainer)
+                                        .clickable {
+                                            haptics.tick()
+                                            onUninstall()
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = "Uninstall",
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(17.dp)
+                                    )
+                                }
+                            }
+
+                            // Middle: Material You stacked rounded shortcut cards (no border, no dividers)
+                            when {
+                                result.shortcuts.isNotEmpty() -> {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(max = 216.dp)
+                                            .verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        result.shortcuts.forEachIndexed { idx, shortcut ->
+                                            val rowShape = m3MenuRowShape(idx, result.shortcuts.size)
+                                            ContextMenuCardRow(
+                                                shape = rowShape,
+                                                label = "ctxShortcutScale_$idx",
+                                                onClick = {
+                                                    haptics.tick()
+                                                    onLaunchShortcut(shortcut)
+                                                }
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(30.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (shortcut.iconBitmap != null) {
+                                                        Image(
+                                                            bitmap = shortcut.iconBitmap,
+                                                            contentDescription = shortcut.label,
+                                                            contentScale = ContentScale.Crop,
+                                                            modifier = Modifier.size(30.dp)
+                                                        )
+                                                    } else {
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Apps,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            modifier = Modifier.size(16.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.width(10.dp))
+                                                Text(
+                                                    text = shortcut.label,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontSize = 13.5.sp,
+                                                        fontWeight = FontWeight.Medium
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                !result.hasHostPermission -> {
+                                    Surface(
+                                        shape = m3MenuRowShape(0, 1),
+                                        color = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        tonalElevation = 0.dp,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(m3MenuRowShape(0, 1))
+                                            .clickable {
+                                                haptics.tick()
+                                                onSetDefaultLauncher()
+                                            }
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 14.dp, vertical = 16.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "Set as default launcher for shortcuts",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                textAlign = TextAlign.Center
                                             )
                                         }
                                     }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Text(
-                                        text = shortcut.label,
-                                        style = MaterialTheme.typography.bodyMedium.copy(
-                                            fontSize = 14.5.sp,
-                                            fontWeight = FontWeight.Medium
-                                        ),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f)
-                                    )
+                                }
+                                else -> {
+                                    Surface(
+                                        shape = m3MenuRowShape(0, 1),
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tonalElevation = 0.dp,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 22.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "No shortcuts",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            // Bottom connected Material You tonal icon button group (centered icons, no labels)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                ContextMenuBottomButton(
+                                    icon = Icons.Outlined.Info,
+                                    label = "Info",
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    shape = m3MenuSegmentShape(0, 4),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        haptics.tick()
+                                        onAppInfo()
+                                    }
+                                )
+                                ContextMenuBottomButton(
+                                    icon = Icons.Outlined.VisibilityOff,
+                                    label = "Hide",
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    shape = m3MenuSegmentShape(1, 4),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        haptics.tick()
+                                        onHide()
+                                    }
+                                )
+                                val apkInteraction = remember { MutableInteractionSource() }
+                                val apkPressed by apkInteraction.collectIsPressedAsState()
+                                val apkScale by animateFloatAsState(
+                                    targetValue = if (apkPressed) 0.94f else 1f,
+                                    animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                    label = "ctxApkScale"
+                                )
+                                val apkShape = m3MenuSegmentShape(2, 4)
+                                Surface(
+                                    shape = apkShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    tonalElevation = 0.dp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(50.dp)
+                                        .graphicsLayer {
+                                            scaleX = apkScale
+                                            scaleY = apkScale
+                                        }
+                                        .clip(apkShape)
+                                        .clickable(
+                                            interactionSource = apkInteraction,
+                                            indication = ripple(bounded = true)
+                                        ) {
+                                            haptics.tick()
+                                            onShareApk()
+                                        }
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        ApkBadgeIcon(tint = MaterialTheme.colorScheme.onSurface)
+                                    }
+                                }
+                                ContextMenuBottomButton(
+                                    icon = Icons.Outlined.GridView,
+                                    label = "Add to Widgets",
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    shape = m3MenuSegmentShape(3, 4),
+                                    modifier = Modifier.weight(1f),
+                                    onClick = {
+                                        haptics.tick()
+                                        showWidgetOptions = true
+                                    }
+                                )
+                            }
+                        }
+                    } else {
+                        // In-place Material You picker: Icon, Shortcuts, and App Widgets
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.surfaceContainer)
+                                        .clickable {
+                                            haptics.tick()
+                                            showWidgetOptions = false
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Rounded.ChevronRight,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
+                                        contentDescription = "Back",
+                                        tint = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
-                            }
-                        }
-                    } else if (!result.hasHostPermission) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer)
-                                .clickable {
-                                    haptics.tick()
-                                    onSetDefaultLauncher()
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Add to Widgets",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontSize = 15.5.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = displayLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Home,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(19.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "Set as default launcher to load app shortcuts",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer
-                            )
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 328.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                // Section 1: App Icon
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "ICON",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = 0.6.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(start = 6.dp)
+                                    )
+                                    ContextMenuCardRow(
+                                        shape = m3MenuRowShape(0, 1),
+                                        label = "ctxAddIconWidget",
+                                        onClick = {
+                                            haptics.confirm()
+                                            onAddIconWidget()
+                                        }
+                                    ) {
+                                        FullAppIcon(
+                                            bitmap = app.iconBitmap,
+                                            fallbackLabel = displayLabel,
+                                            iconShape = iconShape,
+                                            size = 32.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(10.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "App icon",
+                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                    fontSize = 13.5.sp,
+                                                    fontWeight = FontWeight.Medium
+                                                ),
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "Tap in edit mode to change shape",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.Rounded.Add,
+                                            contentDescription = "Add icon",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                }
+
+                                // Section 2: App Shortcuts
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "SHORTCUTS",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = 0.6.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(start = 6.dp)
+                                    )
+                                    when {
+                                        result.shortcuts.isNotEmpty() -> {
+                                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                result.shortcuts.forEachIndexed { idx, shortcut ->
+                                                    ContextMenuCardRow(
+                                                        shape = m3MenuRowShape(idx, result.shortcuts.size),
+                                                        label = "ctxAddSc_$idx",
+                                                        onClick = {
+                                                            haptics.confirm()
+                                                            onAddShortcutWidget(shortcut)
+                                                        }
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(30.dp)
+                                                                .clip(CircleShape)
+                                                                .background(MaterialTheme.colorScheme.primaryContainer),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            if (shortcut.iconBitmap != null) {
+                                                                Image(
+                                                                    bitmap = shortcut.iconBitmap,
+                                                                    contentDescription = shortcut.label,
+                                                                    contentScale = ContentScale.Crop,
+                                                                    modifier = Modifier.size(30.dp)
+                                                                )
+                                                            } else {
+                                                                Icon(
+                                                                    imageVector = Icons.Rounded.Apps,
+                                                                    contentDescription = null,
+                                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                            }
+                                                        }
+                                                        Spacer(modifier = Modifier.width(10.dp))
+                                                        Text(
+                                                            text = shortcut.label,
+                                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                                fontSize = 13.5.sp,
+                                                                fontWeight = FontWeight.Medium
+                                                            ),
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Add,
+                                                            contentDescription = "Add shortcut",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        !result.hasHostPermission -> {
+                                            Surface(
+                                                shape = m3MenuRowShape(0, 1),
+                                                color = MaterialTheme.colorScheme.primaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                tonalElevation = 0.dp,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(m3MenuRowShape(0, 1))
+                                                    .clickable {
+                                                        haptics.tick()
+                                                        onSetDefaultLauncher()
+                                                    }
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = "Set as default launcher for shortcuts",
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        textAlign = TextAlign.Center
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            Surface(
+                                                shape = m3MenuRowShape(0, 1),
+                                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                tonalElevation = 0.dp,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 12.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = "No shortcuts available",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Section 3: App Widgets
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(
+                                        text = "WIDGETS",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            letterSpacing = 0.6.sp
+                                        ),
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.padding(start = 6.dp)
+                                    )
+                                    when {
+                                        widgetsLoading || !widgetsLoaded -> {
+                                            Surface(
+                                                shape = m3MenuRowShape(0, 1),
+                                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                                tonalElevation = 0.dp,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 14.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(18.dp),
+                                                        strokeWidth = 2.dp
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        appWidgets.isEmpty() -> {
+                                            Surface(
+                                                shape = m3MenuRowShape(0, 1),
+                                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                tonalElevation = 0.dp,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(vertical = 12.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = "No app widgets available",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        else -> {
+                                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                appWidgets.forEachIndexed { idx, item ->
+                                                    ContextMenuCardRow(
+                                                        shape = m3MenuRowShape(idx, appWidgets.size),
+                                                        label = "ctxAddWidget_$idx",
+                                                        onClick = {
+                                                            haptics.confirm()
+                                                            onAddSystemWidget(item)
+                                                        }
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .width(52.dp)
+                                                                .height(38.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                                            contentAlignment = Alignment.Center
+                                                        ) {
+                                                            when {
+                                                                item.previewBitmap != null -> {
+                                                                    Image(
+                                                                        bitmap = item.previewBitmap,
+                                                                        contentDescription = item.label,
+                                                                        contentScale = ContentScale.Fit,
+                                                                        modifier = Modifier
+                                                                            .fillMaxSize()
+                                                                            .padding(2.dp)
+                                                                    )
+                                                                }
+                                                                item.iconBitmap != null -> {
+                                                                    Image(
+                                                                        bitmap = item.iconBitmap,
+                                                                        contentDescription = item.label,
+                                                                        contentScale = ContentScale.Fit,
+                                                                        modifier = Modifier.size(26.dp)
+                                                                    )
+                                                                }
+                                                                else -> {
+                                                                    Icon(
+                                                                        imageVector = Icons.Outlined.Widgets,
+                                                                        contentDescription = null,
+                                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                        modifier = Modifier.size(18.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+                                                        Spacer(modifier = Modifier.width(10.dp))
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = item.label,
+                                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                                    fontSize = 13.sp,
+                                                                    fontWeight = FontWeight.Medium
+                                                                ),
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = "${item.spanX} × ${item.spanY}",
+                                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 1
+                                                            )
+                                                        }
+                                                        Icon(
+                                                            imageVector = Icons.Rounded.Add,
+                                                            contentDescription = "Add widget",
+                                                            tint = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.size(18.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -649,34 +1190,92 @@ fun AppContextMenuDialog(
 }
 
 @Composable
-private fun ContextMenuActionTile(
+private fun ContextMenuCardRow(
+    shape: androidx.compose.ui.graphics.Shape,
+    label: String,
+    onClick: () -> Unit,
+    content: @Composable androidx.compose.foundation.layout.RowScope.() -> Unit
+) {
+    val motion = LocalMotionConfig.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.97f else 1f,
+        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+        label = label
+    )
+    Surface(
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        contentColor = MaterialTheme.colorScheme.onSurface,
+        tonalElevation = 0.dp,
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                onClick = onClick
+            )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun ContextMenuBottomButton(
     icon: ImageVector,
     label: String,
+    containerColor: Color,
+    contentColor: Color,
+    shape: androidx.compose.ui.graphics.Shape,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
-    Column(
+    val motion = LocalMotionConfig.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.94f else 1f,
+        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+        label = "ctxBtnScale_$label"
+    )
+    Surface(
+        shape = shape,
+        color = containerColor,
+        contentColor = contentColor,
+        tonalElevation = 0.dp,
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-            .clickable(onClick = onClick)
-            .padding(vertical = 11.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp)
+            .height(50.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                onClick = onClick
+            )
     ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = label,
-            tint = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.size(21.dp)
-        )
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Box(contentAlignment = Alignment.Center) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = contentColor,
+                modifier = Modifier.size(21.dp)
+            )
+        }
     }
 }
 
@@ -831,6 +1430,13 @@ fun HiddenAppsSheet(
     }
 }
 
+private fun m3StackShape(isFirst: Boolean, isLast: Boolean) = RoundedCornerShape(
+    topStart = if (isFirst) 24.dp else 6.dp,
+    topEnd = if (isFirst) 24.dp else 6.dp,
+    bottomStart = if (isLast) 24.dp else 6.dp,
+    bottomEnd = if (isLast) 24.dp else 6.dp
+)
+
 @Composable
 fun WidgetPickerSheet(
     state: DaylightState,
@@ -838,6 +1444,7 @@ fun WidgetPickerSheet(
     onAddFocusWidget: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val motion = LocalMotionConfig.current
     val haptics = rememberExpressiveHaptics()
     var query by remember { mutableStateOf("") }
     val expandedApps = remember { mutableStateMapOf<String, Boolean>() }
@@ -867,7 +1474,11 @@ fun WidgetPickerSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 12.dp)
         ) {
-            Text("Add Widget", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
+            Text(
+                text = "Add Widget",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
             Spacer(modifier = Modifier.height(10.dp))
             OutlinedTextField(
                 value = query,
@@ -879,99 +1490,235 @@ fun WidgetPickerSheet(
                 } else null,
                 singleLine = true,
                 shape = RoundedCornerShape(24.dp),
-                colors = daylightTextFieldColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, borderless = true),
+                colors = daylightTextFieldColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    borderless = true
+                ),
                 modifier = Modifier.fillMaxWidth()
             )
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             if (state.isLoadingWidgets) {
                 Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator(strokeWidth = 3.dp)
                 }
             } else if (filteredGroups.isEmpty()) {
                 Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text("No matching widgets found", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = "No matching widgets found",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             } else {
                 LazyColumn(
                     state = listState,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
                     contentPadding = PaddingValues(bottom = 16.dp),
                     modifier = Modifier.fillMaxWidth().weight(1f)
                 ) {
-                    filteredGroups.forEach { group ->
+                    filteredGroups.forEachIndexed { groupIdx, group ->
                         val isExpanded = if (query.isNotBlank()) true else (expandedApps[group.appPackage] == true)
+                        val isFirstGroup = groupIdx == 0
+                        val isLastGroup = groupIdx == filteredGroups.lastIndex
                         item(key = "hdr_${group.appPackage}", contentType = "widgetGroupHdr") {
-                            Row(
+                            val headerShape = m3StackShape(
+                                isFirst = isFirstGroup,
+                                isLast = !isExpanded && isLastGroup
+                            )
+                            val hdrInteraction = remember { MutableInteractionSource() }
+                            val hdrPressed by hdrInteraction.collectIsPressedAsState()
+                            val hdrScale by animateFloatAsState(
+                                targetValue = if (hdrPressed) 0.975f else 1f,
+                                animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                label = "widgetGrpScale_${group.appPackage}"
+                            )
+                            val hdrContainer = if (isExpanded) {
+                                MaterialTheme.colorScheme.secondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            }
+                            val hdrContent = if (isExpanded) {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            }
+                            val hdrSubtitle = if (isExpanded) {
+                                MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                            Surface(
+                                shape = headerShape,
+                                color = hdrContainer.copy(alpha = 1f),
+                                contentColor = hdrContent,
+                                tonalElevation = 0.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainer)
-                                    .clickable {
+                                    .graphicsLayer {
+                                        scaleX = hdrScale
+                                        scaleY = hdrScale
+                                    }
+                                    .clip(headerShape)
+                                    .clickable(
+                                        interactionSource = hdrInteraction,
+                                        indication = ripple(bounded = true)
+                                    ) {
                                         haptics.tick()
                                         expandedApps[group.appPackage] = !isExpanded
                                     }
-                                    .padding(horizontal = 14.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                FullAppIcon(bitmap = group.appIconBitmap, fallbackLabel = group.appLabel, iconShape = state.appIconShape, size = 36.dp)
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(group.appLabel, style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.5.sp), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text(if (group.widgets.size == 1) "1 widget" else "${group.widgets.size} widgets", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    FullAppIcon(
+                                        bitmap = group.appIconBitmap,
+                                        fallbackLabel = group.appLabel,
+                                        iconShape = state.appIconShape,
+                                        size = 40.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = group.appLabel,
+                                            style = MaterialTheme.typography.bodyLarge.copy(
+                                                fontSize = 15.5.sp,
+                                                fontWeight = FontWeight.Medium
+                                            ),
+                                            color = hdrContent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (group.widgets.size == 1) "1 widget" else "${group.widgets.size} widgets",
+                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                            color = hdrSubtitle
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                        contentDescription = null,
+                                        tint = hdrSubtitle,
+                                        modifier = Modifier.size(22.dp)
+                                    )
                                 }
-                                Icon(if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                         if (isExpanded) {
-                            items(
+                            itemsIndexed(
                                 items = group.widgets,
-                                key = { "w_${it.provider.flattenToShortString()}" },
-                                contentType = { "widgetPreview" }
-                            ) { widgetItem ->
-                                Column(
+                                key = { _, it -> "w_${it.provider.flattenToShortString()}" },
+                                contentType = { _, _ -> "widgetPreview" }
+                            ) { wIdx, widgetItem ->
+                                val itemShape = m3StackShape(
+                                    isFirst = false,
+                                    isLast = isLastGroup && wIdx == group.widgets.lastIndex
+                                )
+                                val itemInteraction = remember { MutableInteractionSource() }
+                                val itemPressed by itemInteraction.collectIsPressedAsState()
+                                val itemScale by animateFloatAsState(
+                                    targetValue = if (itemPressed) 0.98f else 1f,
+                                    animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                    label = "widgetItemScale_$wIdx"
+                                )
+                                Surface(
+                                    shape = itemShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f),
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    tonalElevation = 0.dp,
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(start = 10.dp, end = 4.dp)
-                                        .clip(RoundedCornerShape(18.dp))
-                                        .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                                        .clickable {
+                                        .graphicsLayer {
+                                            scaleX = itemScale
+                                            scaleY = itemScale
+                                        }
+                                        .clip(itemShape)
+                                        .clickable(
+                                            interactionSource = itemInteraction,
+                                            indication = ripple(bounded = true)
+                                        ) {
                                             haptics.confirm()
                                             onAddSystemWidget(widgetItem)
                                         }
-                                        .padding(12.dp)
                                 ) {
-                                    Box(
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(108.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                        contentAlignment = Alignment.Center
+                                            .padding(12.dp)
                                     ) {
-                                        val preview = widgetItem.previewBitmap
-                                        if (preview != null) {
-                                            Image(bitmap = preview, contentDescription = widgetItem.label, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxWidth().padding(8.dp))
-                                        } else {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                FullAppIcon(bitmap = widgetItem.iconBitmap, fallbackLabel = widgetItem.label, iconShape = state.appIconShape, size = 48.dp)
-                                                Spacer(modifier = Modifier.height(6.dp))
-                                                Text("${widgetItem.spanX} × ${widgetItem.spanY}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(108.dp)
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            val preview = widgetItem.previewBitmap
+                                            if (preview != null) {
+                                                Image(
+                                                    bitmap = preview,
+                                                    contentDescription = widgetItem.label,
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(8.dp)
+                                                )
+                                            } else {
+                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                    FullAppIcon(
+                                                        bitmap = widgetItem.iconBitmap,
+                                                        fallbackLabel = widgetItem.label,
+                                                        iconShape = state.appIconShape,
+                                                        size = 48.dp
+                                                    )
+                                                    Spacer(modifier = Modifier.height(6.dp))
+                                                    Text(
+                                                        text = "${widgetItem.spanX} × ${widgetItem.spanY}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
                                             }
                                         }
-                                    }
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(widgetItem.label, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                            Text("${widgetItem.spanX} × ${widgetItem.spanY}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Spacer(modifier = Modifier.height(10.dp))
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 4.dp),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = widgetItem.label,
+                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                        fontWeight = FontWeight.SemiBold
+                                                    ),
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${widgetItem.spanX} × ${widgetItem.spanY}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            ExpressivePillButton(
+                                                text = "Add",
+                                                onClick = {
+                                                    haptics.confirm()
+                                                    onAddSystemWidget(widgetItem)
+                                                },
+                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)
+                                            )
                                         }
-                                        ExpressivePillButton(
-                                            text = "Add",
-                                            onClick = { onAddSystemWidget(widgetItem) },
-                                            containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)
-                                        )
                                     }
                                 }
                             }
@@ -990,7 +1737,10 @@ fun IconPackPickerSheet(
     onSelect: (String?) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val haptics = rememberExpressiveHaptics()
     val listState = rememberLazyListState()
+    val totalCount = 1 + packs.size
+
     DaylightSheetOverlay(
         onDismissRequest = onDismiss,
         maxHeightFraction = 0.78f,
@@ -1002,23 +1752,65 @@ fun IconPackPickerSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 18.dp)
         ) {
-            Text("Icon Pack", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
-            Text("Supports ADW, Nova, Lawnchair & Apex icon packs", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                text = "Icon Pack",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = "Supports ADW, Nova, Lawnchair & Apex icon packs",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
             Spacer(modifier = Modifier.height(14.dp))
-            IconPackRow("System Default", "Native app icons", null, currentPackage.isNullOrBlank()) { onSelect(null) }
-            Spacer(modifier = Modifier.height(8.dp))
+            LazyColumn(
+                state = listState,
+                verticalArrangement = Arrangement.spacedBy(3.dp),
+                contentPadding = PaddingValues(bottom = 4.dp)
+            ) {
+                item(key = "__SYSTEM_DEFAULT__") {
+                    IconPackRow(
+                        label = "System Default",
+                        subtitle = "Native app icons",
+                        iconBitmap = null,
+                        selected = currentPackage.isNullOrBlank(),
+                        shape = m3StackShape(isFirst = true, isLast = packs.isEmpty()),
+                        onClick = {
+                            if (!currentPackage.isNullOrBlank()) haptics.confirm() else haptics.tick()
+                            onSelect(null)
+                        }
+                    )
+                }
+                itemsIndexed(packs, key = { _, pack -> pack.packageName }) { idx, pack ->
+                    val isSelected = currentPackage == pack.packageName
+                    IconPackRow(
+                        label = pack.label,
+                        subtitle = pack.packageName,
+                        iconBitmap = pack.iconBitmap,
+                        selected = isSelected,
+                        shape = m3StackShape(isFirst = false, isLast = idx == totalCount - 2),
+                        onClick = {
+                            if (!isSelected) haptics.confirm() else haptics.tick()
+                            onSelect(pack.packageName)
+                        }
+                    )
+                }
+            }
             if (packs.isEmpty()) {
-                Text(
-                    text = "No 3rd-party icon packs detected on this device.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 20.dp, horizontal = 4.dp)
-                )
-            } else {
-                LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(packs, key = { it.packageName }) { pack ->
-                        IconPackRow(pack.label, pack.packageName, pack.iconBitmap, currentPackage == pack.packageName) { onSelect(pack.packageName) }
-                    }
+                Spacer(modifier = Modifier.height(12.dp))
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No 3rd-party icon packs detected on this device.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 14.dp)
+                    )
                 }
             }
         }
@@ -1031,24 +1823,88 @@ private fun IconPackRow(
     subtitle: String,
     iconBitmap: androidx.compose.ui.graphics.ImageBitmap?,
     selected: Boolean,
+    shape: androidx.compose.ui.graphics.Shape,
     onClick: () -> Unit
 ) {
-    Row(
+    val motion = LocalMotionConfig.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.975f else 1f,
+        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+        label = "iconPackRowScale_$label"
+    )
+    val containerColor = if (selected) {
+        MaterialTheme.colorScheme.primaryContainer
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val titleColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer
+    } else {
+        MaterialTheme.colorScheme.onSurface
+    }
+    val subtitleColor = if (selected) {
+        MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f)
+    } else {
+        MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Surface(
+        shape = shape,
+        color = containerColor.copy(alpha = 1f),
+        contentColor = titleColor,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(18.dp))
-            .background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true),
+                onClick = onClick
+            )
     ) {
-        FullAppIcon(bitmap = iconBitmap, fallbackLabel = label, iconShape = AppIconShape.ROUNDED, size = 40.dp)
-        Spacer(modifier = Modifier.width(12.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(label, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium), color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface)
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f) else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 13.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            FullAppIcon(bitmap = iconBitmap, fallbackLabel = label, iconShape = AppIconShape.ROUNDED, size = 40.dp)
+            Spacer(modifier = Modifier.width(14.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 15.5.sp,
+                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                    ),
+                    color = titleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = subtitleColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (selected) {
+                Spacer(modifier = Modifier.width(10.dp))
+                Icon(
+                    imageVector = Icons.Rounded.Check,
+                    contentDescription = "Selected",
+                    tint = titleColor,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
         }
-        if (selected) Icon(Icons.Rounded.Check, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
     }
 }
 
@@ -1064,7 +1920,10 @@ fun SearchAppDrawerSheet(
     onLaunchApp: (InstalledAppInfo) -> Unit,
     onEditAppIcon: (InstalledAppInfo) -> Unit,
     onShareAppApk: (InstalledAppInfo, String) -> Unit,
-    onPinAppToHome: (InstalledAppInfo, String) -> Unit,
+    appWidgetManager: AppWidgetManager? = null,
+    onAddIconWidget: (InstalledAppInfo, String) -> Unit,
+    onAddShortcutWidget: (InstalledAppInfo, AppShortcutItem) -> Unit,
+    onAddSystemWidget: (WidgetProviderItem) -> Unit,
     onHideApp: (InstalledAppInfo, String) -> Unit,
     onRenameApp: (String, String?) -> Unit,
     onSetDefaultLauncher: () -> Unit,
@@ -1259,57 +2118,91 @@ fun SearchAppDrawerSheet(
                     )
                 }
 
-                Text(
-                    text = "Apps (${visibleApps.size})",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 6.dp, top = 2.dp, bottom = 8.dp)
-                )
-                LazyVerticalGrid(
-                    state = gridState,
-                    columns = GridCells.Fixed(4),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    contentPadding = PaddingValues(bottom = 24.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .imePadding()
-                ) {
-                    items(visibleApps, key = { it.packageName }, contentType = { "app" }) { app ->
-                        val shownLabel = state.customAppLabels[app.packageName] ?: app.label
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
+                Spacer(modifier = Modifier.height(6.dp))
+                if (visibleApps.isEmpty()) {
+                    val isDarkDrawer = MaterialTheme.colorScheme.surfaceContainerLow.luminance() < 0.5f
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Top,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f)
+                            .padding(start = 24.dp, end = 24.dp, top = 28.dp)
+                    ) {
+                        Image(
+                            painter = painterResource(
+                                id = if (isDarkDrawer) R.drawable.empty_search_lady_dark else R.drawable.empty_search_lady
+                            ),
+                            contentDescription = "Search on Play Store",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier.width(232.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "Search on Play Store",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.Light,
+                                letterSpacing = 0.2.sp
+                            ),
+                            color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier
-                                .animateItem()
                                 .clip(RoundedCornerShape(14.dp))
-                                .combinedClickable(
-                                    onClick = {
-                                        haptics.tick()
-                                        onLaunchApp(app)
-                                    },
-                                    onLongClick = {
-                                        haptics.longPress()
-                                        menuApp = app
-                                    }
+                                .clickable {
+                                    haptics.tick()
+                                    focusManager.clearFocus(force = true)
+                                    keyboard?.hide()
+                                    DeviceHelper.searchPlayStore(context, query)
+                                }
+                                .padding(horizontal = 16.dp, vertical = 10.dp)
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        state = gridState,
+                        columns = GridCells.Fixed(4),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        contentPadding = PaddingValues(bottom = 24.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .imePadding()
+                    ) {
+                        items(visibleApps, key = { it.packageName }, contentType = { "app" }) { app ->
+                            val shownLabel = state.customAppLabels[app.packageName] ?: app.label
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .animateItem()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .combinedClickable(
+                                        onClick = {
+                                            haptics.tick()
+                                            onLaunchApp(app)
+                                        },
+                                        onLongClick = {
+                                            haptics.longPress()
+                                            menuApp = app
+                                        }
+                                    )
+                                    .padding(vertical = 6.dp, horizontal = 4.dp)
+                            ) {
+                                FullAppIcon(
+                                    bitmap = app.iconBitmap,
+                                    fallbackLabel = shownLabel,
+                                    iconShape = state.appIconShape,
+                                    size = state.drawerIconSizeDp.dp
                                 )
-                                .padding(vertical = 6.dp, horizontal = 4.dp)
-                        ) {
-                            FullAppIcon(
-                                bitmap = app.iconBitmap,
-                                fallbackLabel = shownLabel,
-                                iconShape = state.appIconShape,
-                                size = state.drawerIconSizeDp.dp
-                            )
-                            if (state.showDrawerLabels) {
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(
-                                    text = shownLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
+                                if (state.showDrawerLabels) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = shownLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
                             }
                         }
                     }
@@ -1325,6 +2218,7 @@ fun SearchAppDrawerSheet(
             app = activeMenuApp,
             displayLabel = shownLabel,
             iconShape = state.appIconShape,
+            appWidgetManager = appWidgetManager,
             onEditIcon = {
                 menuApp = null
                 onEditAppIcon(activeMenuApp)
@@ -1337,9 +2231,17 @@ fun SearchAppDrawerSheet(
                 menuApp = null
                 DeviceHelper.uninstallApp(context, activeMenuApp.packageName)
             },
-            onPinToHome = {
+            onAddIconWidget = {
                 menuApp = null
-                onPinAppToHome(activeMenuApp, shownLabel)
+                onAddIconWidget(activeMenuApp, shownLabel)
+            },
+            onAddShortcutWidget = { shortcut ->
+                menuApp = null
+                onAddShortcutWidget(activeMenuApp, shortcut)
+            },
+            onAddSystemWidget = { item ->
+                menuApp = null
+                onAddSystemWidget(item)
             },
             onAppInfo = {
                 menuApp = null
@@ -1404,6 +2306,13 @@ fun SearchAppDrawerSheet(
     }
 }
 
+private fun m3ShortcutGroupShape(index: Int, count: Int) = when {
+    count <= 1 -> RoundedCornerShape(24.dp)
+    index == 0 -> RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+    index == count - 1 -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 24.dp, bottomEnd = 24.dp)
+    else -> RoundedCornerShape(6.dp)
+}
+
 @Composable
 fun ShortcutCustomizerSheet(
     slotIndex: Int,
@@ -1414,6 +2323,8 @@ fun ShortcutCustomizerSheet(
     onSelectType: (QuickActionType, String?, String?) -> Unit,
     onDismiss: () -> Unit
 ) {
+    val motion = LocalMotionConfig.current
+    val haptics = rememberExpressiveHaptics()
     var category by remember { mutableStateOf(0) }
     var query by remember { mutableStateOf("") }
 
@@ -1427,38 +2338,62 @@ fun ShortcutCustomizerSheet(
     }
 
     DaylightSheetOverlay(onDismissRequest = onDismiss, fillHeightFraction = 0.80f) { _ ->
-        Column(modifier = Modifier.fillMaxWidth().weight(1f).padding(horizontal = 20.dp).padding(bottom = 16.dp)) {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("Shortcut ${slotIndex + 1}", style = MaterialTheme.typography.headlineMedium, color = MaterialTheme.colorScheme.onSurface)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 16.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Shortcut ${slotIndex + 1}",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
                 if (currentSlot != null && !currentSlot.isEmpty) {
-                    TextButton(onClick = { onSelectType(QuickActionType.EMPTY, null, null) }) { Text("Clear", color = MaterialTheme.colorScheme.primary) }
+                    TextButton(
+                        onClick = {
+                            haptics.tick()
+                            onSelectType(QuickActionType.EMPTY, null, null)
+                        }
+                    ) {
+                        Text("Clear", color = MaterialTheme.colorScheme.primary)
+                    }
                 }
             }
             Spacer(modifier = Modifier.height(10.dp))
-            Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = category == 0,
-                    onClick = { category = 0 },
-                    label = { Text("Quick Actions") },
-                    colors = FilterChipDefaults.filterChipColors(labelColor = MaterialTheme.colorScheme.onSurface, selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer),
-                    shape = RoundedCornerShape(14.dp)
-                )
-                FilterChip(
-                    selected = category == 1,
-                    onClick = { category = 1 },
-                    label = { Text("System Toggles") },
-                    colors = FilterChipDefaults.filterChipColors(labelColor = MaterialTheme.colorScheme.onSurface, selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer),
-                    shape = RoundedCornerShape(14.dp)
-                )
-                FilterChip(
-                    selected = category == 2,
-                    onClick = { category = 2 },
-                    label = { Text("Apps (${installedApps.size})") },
-                    colors = FilterChipDefaults.filterChipColors(labelColor = MaterialTheme.colorScheme.onSurface, selectedLabelColor = MaterialTheme.colorScheme.onSecondaryContainer),
-                    shape = RoundedCornerShape(14.dp)
-                )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                val chipLabels = listOf("Quick Actions", "System Toggles", "Apps (${installedApps.size})")
+                chipLabels.forEachIndexed { idx, chipLabel ->
+                    FilterChip(
+                        selected = category == idx,
+                        onClick = {
+                            haptics.tick()
+                            category = idx
+                        },
+                        label = { Text(chipLabel) },
+                        border = null,
+                        colors = FilterChipDefaults.filterChipColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                            labelColor = MaterialTheme.colorScheme.onSurface,
+                            selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                            selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer
+                        ),
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                }
             }
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(12.dp))
             if (category == 2) {
                 OutlinedTextField(
                     value = query,
@@ -1466,45 +2401,168 @@ fun ShortcutCustomizerSheet(
                     placeholder = { Text("Filter apps...") },
                     leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
                     singleLine = true,
-                    colors = daylightTextFieldColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh, borderless = true),
-                    shape = RoundedCornerShape(22.dp),
+                    colors = daylightTextFieldColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        borderless = true
+                    ),
+                    shape = RoundedCornerShape(24.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
                 Spacer(modifier = Modifier.height(10.dp))
-                LazyVerticalGrid(columns = GridCells.Fixed(4), verticalArrangement = Arrangement.spacedBy(12.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f, fill = false)) {
-                    items(filteredApps, key = { it.packageName }, contentType = { "pickerApp" }) { app ->
-                        val shown = customLabels[app.packageName] ?: app.label
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.clip(RoundedCornerShape(14.dp)).clickable { onSelectType(QuickActionType.CUSTOM_APP, shown, app.packageName) }.padding(vertical = 6.dp, horizontal = 4.dp)
-                        ) {
-                            FullAppIcon(bitmap = app.iconBitmap, fallbackLabel = shown, iconShape = iconShape, size = 48.dp)
-                            Spacer(modifier = Modifier.height(5.dp))
-                            Text(shown, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurface, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f),
+                    contentColor = MaterialTheme.colorScheme.onSurface,
+                    tonalElevation = 0.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                ) {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(4),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp)
+                    ) {
+                        items(filteredApps, key = { it.packageName }, contentType = { "pickerApp" }) { app ->
+                            val shown = customLabels[app.packageName] ?: app.label
+                            val isSelected = currentSlot?.type == QuickActionType.CUSTOM_APP &&
+                                currentSlot.customPackage == app.packageName
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(
+                                        if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                        else Color.Transparent
+                                    )
+                                    .clickable {
+                                        if (!isSelected) haptics.confirm() else haptics.tick()
+                                        onSelectType(QuickActionType.CUSTOM_APP, shown, app.packageName)
+                                    }
+                                    .padding(vertical = 8.dp, horizontal = 4.dp)
+                            ) {
+                                FullAppIcon(
+                                    bitmap = app.iconBitmap,
+                                    fallbackLabel = shown,
+                                    iconShape = iconShape,
+                                    size = 48.dp
+                                )
+                                Spacer(modifier = Modifier.height(5.dp))
+                                Text(
+                                    text = shown,
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                    ),
+                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
+                                    else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
                         }
                     }
                 }
             } else {
                 val itemsList = if (category == 0) actionsList else togglesList
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f, fill = false)) {
-                    items(itemsList) { type ->
+                LazyColumn(
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    itemsIndexed(itemsList, key = { _, type -> type.name }) { idx, type ->
                         val selected = currentSlot?.type == type
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent).clickable { onSelectType(type, type.defaultLabel, null) }.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                        val rowShape = m3ShortcutGroupShape(idx, itemsList.size)
+                        val rowInteraction = remember { MutableInteractionSource() }
+                        val rowPressed by rowInteraction.collectIsPressedAsState()
+                        val rowScale by animateFloatAsState(
+                            targetValue = if (rowPressed) 0.975f else 1f,
+                            animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                            label = "scPickerScale_${type.name}"
+                        )
+                        val containerColor = if (selected) {
+                            MaterialTheme.colorScheme.primaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHigh
+                        }
+                        val contentColor = if (selected) {
+                            MaterialTheme.colorScheme.onPrimaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        }
+                        val iconBg = if (selected) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.surfaceContainerHighest
+                        }
+                        val iconFg = if (selected) {
+                            MaterialTheme.colorScheme.onPrimary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Surface(
+                            shape = rowShape,
+                            color = containerColor.copy(alpha = 1f),
+                            contentColor = contentColor,
+                            tonalElevation = 0.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .graphicsLayer {
+                                    scaleX = rowScale
+                                    scaleY = rowScale
+                                }
+                                .clip(rowShape)
+                                .clickable(
+                                    interactionSource = rowInteraction,
+                                    indication = ripple(bounded = true)
+                                ) {
+                                    if (!selected) haptics.confirm() else haptics.tick()
+                                    onSelectType(type, type.defaultLabel, null)
+                                }
                         ) {
-                            Icon(
-                                imageVector = quickActionIcon(type),
-                                contentDescription = null,
-                                tint = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(21.dp)
-                            )
-                            Spacer(modifier = Modifier.width(14.dp))
-                            Text(
-                                text = type.defaultLabel,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal),
-                                color = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 13.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(iconBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = quickActionIcon(type),
+                                        contentDescription = null,
+                                        tint = iconFg,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Text(
+                                    text = type.defaultLabel,
+                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                        fontSize = 15.5.sp,
+                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = contentColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (selected) {
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Icon(
+                                        imageVector = Icons.Rounded.Check,
+                                        contentDescription = "Selected",
+                                        tint = contentColor,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }

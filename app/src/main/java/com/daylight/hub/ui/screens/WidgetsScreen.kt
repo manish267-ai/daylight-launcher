@@ -27,6 +27,7 @@ import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -51,9 +52,11 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Widgets
@@ -80,10 +83,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -96,7 +103,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.zIndex
+import com.daylight.hub.data.AppShortcutItem
 import com.daylight.hub.data.DaylightState
+import com.daylight.hub.data.DeviceHelper
+import com.daylight.hub.data.IconWidgetShape
 import com.daylight.hub.data.LauncherWidget
 import com.daylight.hub.ui.components.CrispMotion
 import com.daylight.hub.ui.components.ExpressivePillButton
@@ -104,10 +114,16 @@ import com.daylight.hub.ui.components.LocalMotionConfig
 import com.daylight.hub.ui.components.LongPressAppWidgetHostView
 import com.daylight.hub.ui.components.rememberExpressiveHaptics
 import com.daylight.hub.ui.solveWidgetLayout
+import com.daylight.hub.ui.theme.LocalDaylightColors
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 private const val WIDGET_GRID_COLUMNS = 4
 private val WIDGET_BORDER_INSET = 2.dp
@@ -141,6 +157,80 @@ private fun applyWidgetHostSize(hostView: AppWidgetHostView, widthDp: Int, heigh
     }
 }
 
+private fun polarShape(lobes: Int, amplitude: Float, phaseRad: Double = 0.0): Shape =
+    GenericShape { size, _ ->
+        val cx = size.width / 2f
+        val cy = size.height / 2f
+        val maxR = minOf(cx, cy)
+        val steps = maxOf(96, lobes * 12)
+        for (i in 0..steps) {
+            val theta = (2.0 * PI * i) / steps
+            val r = maxR * ((1f - amplitude) + amplitude * cos(lobes * theta + phaseRad).toFloat())
+            val x = cx + r * cos(theta).toFloat()
+            val y = cy + r * sin(theta).toFloat()
+            if (i == 0) moveTo(x, y) else lineTo(x, y)
+        }
+        close()
+    }
+
+private val ExpressiveCookie7Shape = polarShape(lobes = 7, amplitude = 0.09f, phaseRad = -PI / 2.0)
+private val ExpressiveCookie9Shape = polarShape(lobes = 9, amplitude = 0.08f, phaseRad = -PI / 2.0)
+private val ExpressiveClover4Shape = polarShape(lobes = 4, amplitude = 0.16f, phaseRad = PI)
+private val ExpressiveBurstShape = polarShape(lobes = 12, amplitude = 0.10f)
+private val ExpressiveFlowerShape = polarShape(lobes = 6, amplitude = 0.14f, phaseRad = -PI / 2.0)
+private val ExpressiveSquircleShape = RoundedCornerShape(percent = 28)
+private val ExpressivePillShape = RoundedCornerShape(percent = 50)
+private val ExpressiveArchShape: Shape = GenericShape { size, _ ->
+    val w = size.width
+    val h = size.height
+    val topR = minOf(w / 2f, h * 0.55f)
+    val bottomR = minOf(w, h) * 0.22f
+    moveTo(0f, h - bottomR)
+    lineTo(0f, topR)
+    arcTo(
+        rect = Rect(0f, 0f, w, topR * 2f),
+        startAngleDegrees = 180f,
+        sweepAngleDegrees = 180f,
+        forceMoveTo = false
+    )
+    lineTo(w, h - bottomR)
+    quadraticTo(w, h, w - bottomR, h)
+    lineTo(bottomR, h)
+    quadraticTo(0f, h, 0f, h - bottomR)
+    close()
+}
+private val ExpressiveDiamondShape: Shape = GenericShape { size, _ ->
+    val cx = size.width / 2f
+    val cy = size.height / 2f
+    val rx = cx * 0.96f
+    val ry = cy * 0.96f
+    val c = 0.26f
+    val tx = rx * c
+    val ty = ry * c
+    moveTo(cx - tx, cy - ry + ty)
+    quadraticTo(cx, cy - ry, cx + tx, cy - ry + ty)
+    lineTo(cx + rx - tx, cy - ty)
+    quadraticTo(cx + rx, cy, cx + rx - tx, cy + ty)
+    lineTo(cx + tx, cy + ry - ty)
+    quadraticTo(cx, cy + ry, cx - tx, cy + ry - ty)
+    lineTo(cx - rx + tx, cy + ty)
+    quadraticTo(cx - rx, cy, cx - rx + tx, cy - ty)
+    close()
+}
+
+private fun shapeForIconWidget(shape: IconWidgetShape): Shape = when (shape) {
+    IconWidgetShape.COOKIE_7 -> ExpressiveCookie7Shape
+    IconWidgetShape.CIRCLE -> CircleShape
+    IconWidgetShape.CLOVER_4 -> ExpressiveClover4Shape
+    IconWidgetShape.ARCH -> ExpressiveArchShape
+    IconWidgetShape.COOKIE_9 -> ExpressiveCookie9Shape
+    IconWidgetShape.SQUIRCLE -> ExpressiveSquircleShape
+    IconWidgetShape.SOFT_BURST -> ExpressiveBurstShape
+    IconWidgetShape.FLOWER -> ExpressiveFlowerShape
+    IconWidgetShape.DIAMOND -> ExpressiveDiamondShape
+    IconWidgetShape.PILL -> ExpressivePillShape
+}
+
 private data class WidgetGridTarget(
     val widgetId: String,
     val cellX: Int,
@@ -165,6 +255,8 @@ fun WidgetsScreen(
     onConfigureSystemWidget: (appWidgetId: Int, info: AppWidgetProviderInfo) -> Unit,
     onDeleteWidget: (LauncherWidget) -> Unit,
     onOpenDiscover: () -> Unit,
+    onOpenApp: (String) -> Unit,
+    onCycleIconWidgetShape: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberExpressiveHaptics()
@@ -226,6 +318,27 @@ fun WidgetsScreen(
                 overflow = TextOverflow.Ellipsis
             )
 
+            val selectedWidget = selectedWidgetId?.let { selId -> state.widgets.find { it.id == selId } }
+            val leftTargetBg = when {
+                !isEditing -> MaterialTheme.colorScheme.primary
+                selectedWidget != null -> MaterialTheme.colorScheme.error
+                else -> MaterialTheme.colorScheme.error.copy(alpha = 0.42f)
+            }
+            val leftTargetFg = when {
+                !isEditing -> MaterialTheme.colorScheme.onPrimary
+                selectedWidget != null -> MaterialTheme.colorScheme.onError
+                else -> MaterialTheme.colorScheme.onError.copy(alpha = 0.72f)
+            }
+            val leftBg by animateColorAsState(
+                targetValue = leftTargetBg,
+                animationSpec = tween(durationMillis = 150),
+                label = "widgetLeftBg"
+            )
+            val leftFg by animateColorAsState(
+                targetValue = leftTargetFg,
+                animationSpec = tween(durationMillis = 150),
+                label = "widgetLeftFg"
+            )
             val editBg by animateColorAsState(
                 targetValue = if (isEditing) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
                 animationSpec = tween(durationMillis = 150),
@@ -236,16 +349,6 @@ fun WidgetsScreen(
                 animationSpec = tween(durationMillis = 150),
                 label = "widgetEditFg"
             )
-            val editInnerCorner by animateDpAsState(
-                targetValue = if (isEditing) 21.dp else 10.dp,
-                animationSpec = CrispMotion.slideDpSpec(motion.responsiveMotion),
-                label = "widgetEditInnerCorner"
-            )
-            val editWidth by animateDpAsState(
-                targetValue = if (isEditing) 64.dp else 52.dp,
-                animationSpec = CrispMotion.slideDpSpec(motion.responsiveMotion),
-                label = "widgetEditWidth"
-            )
             val donePopScale = remember { Animatable(1f) }
             var wasEditing by remember { mutableStateOf(isEditing) }
             LaunchedEffect(isEditing, motion.responsiveMotion) {
@@ -253,9 +356,9 @@ fun WidgetsScreen(
                 wasEditing = isEditing
                 if (enteredEdit) {
                     if (motion.responsiveMotion) {
-                        donePopScale.snapTo(0.9f)
+                        donePopScale.snapTo(0.92f)
                         donePopScale.animateTo(
-                            targetValue = 1.12f,
+                            targetValue = 1.08f,
                             animationSpec = tween(durationMillis = 95, easing = FastOutSlowInEasing)
                         )
                         donePopScale.animateTo(
@@ -276,83 +379,84 @@ fun WidgetsScreen(
                 }
             }
 
-            val editShape = RoundedCornerShape(
-                topStart = editInnerCorner.coerceIn(0.dp, 21.dp),
-                bottomStart = editInnerCorner.coerceIn(0.dp, 21.dp),
+            // Connected split-pill pair matching the reference shape (rounded outer ends, soft flat inner seam)
+            val leftShape = RoundedCornerShape(
+                topStart = 21.dp,
+                bottomStart = 21.dp,
+                topEnd = 8.dp,
+                bottomEnd = 8.dp
+            )
+            val rightShape = RoundedCornerShape(
+                topStart = 8.dp,
+                bottomStart = 8.dp,
                 topEnd = 21.dp,
                 bottomEnd = 21.dp
             )
 
             Row(
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
             ) {
-                // Left button: full pill (Add widget), hidden while editing
-                AnimatedVisibility(
-                    visible = !isEditing,
-                    enter = if (motion.responsiveMotion) {
-                        fadeIn(tween(160)) +
-                            expandHorizontally(
-                                expandFrom = Alignment.End,
-                                clip = false,
-                                animationSpec = spring(dampingRatio = 0.85f, stiffness = 620f)
-                            ) +
-                            scaleIn(
-                                initialScale = 0.72f,
-                                transformOrigin = TransformOrigin(1f, 0.5f),
-                                animationSpec = spring(dampingRatio = 0.8f, stiffness = 620f)
-                            )
-                    } else {
-                        fadeIn(tween(100))
-                    },
-                    exit = if (motion.responsiveMotion) {
-                        fadeOut(tween(110)) +
-                            shrinkHorizontally(
-                                shrinkTowards = Alignment.End,
-                                clip = false,
-                                animationSpec = tween(160, easing = FastOutSlowInEasing)
-                            ) +
-                            scaleOut(
-                                targetScale = 0.72f,
-                                transformOrigin = TransformOrigin(1f, 0.5f),
-                                animationSpec = tween(120, easing = FastOutSlowInEasing)
-                            )
-                    } else {
-                        fadeOut(tween(90))
-                    }
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .padding(end = 3.dp)
-                            .width(52.dp)
-                            .height(42.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary)
-                            .clickable(enabled = !isEditing) {
+                // Left split-pill: Add (+) normally, red Remove (trash) in edit mode
+                Box(
+                    modifier = Modifier
+                        .width(52.dp)
+                        .height(42.dp)
+                        .clip(leftShape)
+                        .background(leftBg)
+                        .clickable(enabled = !isEditing || selectedWidget != null) {
+                            if (isEditing) {
+                                val target = selectedWidget
+                                if (target != null) {
+                                    haptics.confirm()
+                                    selectedWidgetId = null
+                                    clearPreviewState()
+                                    onDeleteWidget(target)
+                                }
+                            } else {
                                 haptics.tick()
                                 onOpenWidgetPicker()
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    AnimatedContent(
+                        targetState = isEditing,
+                        transitionSpec = {
+                            if (motion.responsiveMotion) {
+                                (fadeIn(tween(140)) + scaleIn(
+                                    initialScale = 0.65f,
+                                    animationSpec = spring(
+                                        dampingRatio = 0.6f,
+                                        stiffness = Spring.StiffnessMediumLow
+                                    )
+                                )) togetherWith (fadeOut(tween(90)) + scaleOut(targetScale = 0.65f))
+                            } else {
+                                fadeIn(tween(100)) togetherWith fadeOut(tween(80))
+                            }
+                        },
+                        label = "widgetLeftIcon"
+                    ) { editing ->
                         Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = "Add widget",
-                            tint = MaterialTheme.colorScheme.onPrimary,
-                            modifier = Modifier.size(21.dp)
+                            imageVector = if (editing) Icons.Outlined.DeleteOutline else Icons.Rounded.Add,
+                            contentDescription = if (editing) "Remove selected widget" else "Add widget",
+                            tint = leftFg,
+                            modifier = Modifier.size(if (editing) 20.dp else 21.dp)
                         )
                     }
                 }
 
-                // Right button: split-pill when idle, pops out into a full pill (Done) while editing
+                // Right split-pill: Edit (pencil) normally, Done (check) in edit mode
                 Box(
                     modifier = Modifier
                         .zIndex(1f)
-                        .width(editWidth)
+                        .width(52.dp)
                         .height(42.dp)
                         .graphicsLayer {
                             scaleX = donePopScale.value
                             scaleY = donePopScale.value
                         }
-                        .clip(editShape)
+                        .clip(rightShape)
                         .background(editBg)
                         .clickable {
                             haptics.tick()
@@ -604,7 +708,9 @@ fun WidgetsScreen(
                                     clearPreviewState()
                                     onDeleteWidget(widget)
                                 },
-                                onOpenDiscover = onOpenDiscover
+                                onOpenDiscover = onOpenDiscover,
+                                onOpenApp = onOpenApp,
+                                onCycleIconShape = { onCycleIconWidgetShape(widget.id) }
                             )
                         }
                     }
@@ -638,7 +744,9 @@ private fun GridWidgetItem(
     onCommitTarget: (WidgetGridTarget) -> Unit,
     onConfigureSystemWidget: (appWidgetId: Int, info: AppWidgetProviderInfo) -> Unit,
     onDelete: () -> Unit,
-    onOpenDiscover: () -> Unit
+    onOpenDiscover: () -> Unit,
+    onOpenApp: (String) -> Unit,
+    onCycleIconShape: () -> Unit
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -655,18 +763,24 @@ private fun GridWidgetItem(
     val cellWidthDpInt = cellWidth.value.toInt().coerceAtLeast(48)
     val cellHeightDpInt = cellHeight.value.toInt().coerceAtLeast(48)
     val cellGapDpInt = cellGap.value.toInt().coerceAtLeast(0)
-    val resizeConstraints = remember(info, cellWidthDpInt, cellHeightDpInt, cellGapDpInt, context) {
-        if (info != null) {
-            com.daylight.hub.data.DeviceHelper.widgetResizeConstraints(
+    val resizeConstraints = remember(info, widget.isExpressiveTileWidget, cellWidthDpInt, cellHeightDpInt, cellGapDpInt, context) {
+        when {
+            info != null -> com.daylight.hub.data.DeviceHelper.widgetResizeConstraints(
                 context = context,
                 info = info,
                 cellWidthDp = cellWidthDpInt,
                 cellHeightDp = cellHeightDpInt,
                 gapDp = cellGapDpInt
             )
-        } else {
-            // Built-in Discover Links card can resize freely
-            com.daylight.hub.data.DeviceHelper.WidgetResizeConstraints(
+            widget.isExpressiveTileWidget -> com.daylight.hub.data.DeviceHelper.WidgetResizeConstraints(
+                canResizeHorizontal = true,
+                canResizeVertical = true,
+                minSpanX = 1,
+                minSpanY = 1,
+                maxSpanX = cols,
+                maxSpanY = 4
+            )
+            else -> com.daylight.hub.data.DeviceHelper.WidgetResizeConstraints(
                 canResizeHorizontal = true,
                 canResizeVertical = true,
                 minSpanX = 1,
@@ -850,7 +964,19 @@ private fun GridWidgetItem(
                 if (!isEditing) {
                     Modifier.combinedClickable(
                         onClick = {
-                            if (widget.appWidgetId == -1) {
+                            val iconPkg = widget.iconPackage
+                            val scId = widget.shortcutId
+                            if (!iconPkg.isNullOrBlank() && !scId.isNullOrBlank()) {
+                                haptics.tick()
+                                val launched = DeviceHelper.launchAppShortcut(
+                                    context,
+                                    AppShortcutItem(id = scId, packageName = iconPkg, label = widget.title)
+                                )
+                                if (!launched) onOpenApp(iconPkg)
+                            } else if (!iconPkg.isNullOrBlank()) {
+                                haptics.tick()
+                                onOpenApp(iconPkg)
+                            } else if (widget.appWidgetId == -1) {
                                 haptics.tick()
                                 onOpenDiscover()
                             }
@@ -864,7 +990,148 @@ private fun GridWidgetItem(
             )
     ) {
         // Widgets sit 2dp inside their allocated grid border, with zero extra launcher background or card framing.
-        if (widget.appWidgetId != -1 && appWidgetHost != null && appWidgetManager != null) {
+        if (widget.isExpressiveTileWidget && widget.iconPackage != null) {
+            val extra = LocalDaylightColors.current
+            val appPkg = widget.iconPackage
+            val scId = widget.shortcutId
+            val isShortcut = widget.isShortcutWidget && scId != null
+            val fallbackIconBmp = remember(state.priorityIconMap, state.installedApps, appPkg) {
+                state.priorityIconMap[appPkg]
+                    ?: state.installedApps.find { it.packageName == appPkg }?.iconBitmap
+            }
+            var shortcutIconBmp by remember(appPkg, scId) { mutableStateOf<ImageBitmap?>(null) }
+            LaunchedEffect(appPkg, scId, isShortcut) {
+                if (isShortcut && scId != null) {
+                    shortcutIconBmp = withContext(Dispatchers.IO) {
+                        DeviceHelper.loadSingleShortcutIcon(context, appPkg, scId)
+                    }
+                } else {
+                    shortcutIconBmp = null
+                }
+            }
+            val displayBmp = if (isShortcut) (shortcutIconBmp ?: fallbackIconBmp) else fallbackIconBmp
+            val expressiveShape = remember(widget.iconShape) { shapeForIconWidget(widget.iconShape) }
+            val shapePop = remember(widget.id) { Animatable(1f) }
+            val lastShapeRef = remember(widget.id) { mutableStateOf(widget.iconShape) }
+            LaunchedEffect(widget.iconShape) {
+                if (lastShapeRef.value != widget.iconShape) {
+                    lastShapeRef.value = widget.iconShape
+                    if (motion.responsiveMotion) {
+                        shapePop.snapTo(0.86f)
+                        shapePop.animateTo(
+                            targetValue = 1f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioMediumBouncy,
+                                stiffness = Spring.StiffnessMedium
+                            )
+                        )
+                    } else {
+                        shapePop.snapTo(1f)
+                    }
+                }
+            }
+            val badgeBg = if (isShortcut && displayBmp == null) {
+                MaterialTheme.colorScheme.primaryContainer
+            } else {
+                extra.toggleInactiveBg
+            }
+            val badgeFg = if (isShortcut && displayBmp == null) {
+                MaterialTheme.colorScheme.onPrimaryContainer
+            } else {
+                extra.toggleInactiveIcon
+            }
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(WIDGET_BORDER_INSET),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isShortcut && liveSpanX >= 2) {
+                    val side = (maxHeight * 0.80f).coerceIn(32.dp, 68.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(horizontal = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Start
+                    ) {
+                        val badgeMod = if (widget.iconShape == IconWidgetShape.PILL) {
+                            Modifier.width(side * 1.16f).height(side * 0.82f)
+                        } else {
+                            Modifier.size(side)
+                        }
+                        Box(
+                            modifier = badgeMod
+                                .graphicsLayer {
+                                    scaleX = shapePop.value
+                                    scaleY = shapePop.value
+                                }
+                                .clip(expressiveShape)
+                                .background(badgeBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (displayBmp != null) {
+                                Image(
+                                    bitmap = displayBmp,
+                                    contentDescription = widget.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text(
+                                    text = widget.title.take(1).uppercase(),
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = badgeFg
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Text(
+                            text = widget.title,
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                } else {
+                    val badgeModifier = if (widget.iconShape == IconWidgetShape.PILL) {
+                        Modifier
+                            .width(maxWidth * 0.92f)
+                            .height(maxHeight * 0.88f)
+                    } else {
+                        val side = minOf(maxWidth, maxHeight) * 0.90f
+                        Modifier.size(side)
+                    }
+                    Box(
+                        modifier = badgeModifier
+                            .graphicsLayer {
+                                scaleX = shapePop.value
+                                scaleY = shapePop.value
+                            }
+                            .clip(expressiveShape)
+                            .background(badgeBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (displayBmp != null) {
+                            Image(
+                                bitmap = displayBmp,
+                                contentDescription = widget.title,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Text(
+                                text = widget.title.take(1).uppercase(),
+                                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = badgeFg
+                            )
+                        }
+                    }
+                }
+            }
+        } else if (widget.appWidgetId != -1 && appWidgetHost != null && appWidgetManager != null) {
             if (info != null) {
                 val innerInset = WIDGET_BORDER_INSET
                 // Use target snapped dimensions so updateAppWidgetSize runs once per cell change, not per animation frame
@@ -997,7 +1264,9 @@ private fun GridWidgetItem(
 
         // Touch-intercept layer ONLY in Edit Mode so widgets never swallow taps/scrolls.
         // - Unselected widgets: tap-only (NO drag detector), so vertical scrolling passes right through!
-        // - Selected widget: clean tap deselects; drag moves using root-space deltas (zero feedback jitter).
+        // - Selected widget: clean tap cycles shape for icon widgets (deselects others); drag moves smoothly.
+        val currentIsIconWidget by rememberUpdatedState(widget.isExpressiveTileWidget)
+        val currentOnCycleIconShape by rememberUpdatedState(onCycleIconShape)
         if (isEditing) {
             Box(
                 modifier = Modifier
@@ -1011,6 +1280,9 @@ private fun GridWidgetItem(
                             ) {
                                 haptics.tick()
                                 onSelect()
+                                if (currentIsIconWidget) {
+                                    currentOnCycleIconShape()
+                                }
                             }
                         } else {
                             Modifier.pointerInput(widget.id) {
@@ -1062,7 +1334,11 @@ private fun GridWidgetItem(
                                                 change.consume()
                                             } else if (!change.isConsumed) {
                                                 haptics.tick()
-                                                currentOnDeselect()
+                                                if (currentIsIconWidget) {
+                                                    currentOnCycleIconShape()
+                                                } else {
+                                                    currentOnDeselect()
+                                                }
                                             }
                                             break
                                         }
@@ -1150,56 +1426,34 @@ private fun GridWidgetItem(
 
         // Top-right actions:
         // Show app-native widget settings icon ONLY if the widget provider actually has configurable settings!
+        // Widget removal is now handled by the red Remove button in the Widgets header.
         AnimatedVisibility(
-            visible = isEditing && isSelected && !isDraggingMove && !isResizing,
+            visible = isEditing && isSelected && !isDraggingMove && !isResizing && hasAppSettings && info != null,
             enter = fadeIn(tween(durationMillis = 130)),
             exit = fadeOut(tween(durationMillis = 100)),
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .zIndex(2f)
         ) {
-            Row(
-                modifier = Modifier.padding(if (isTightCell) 3.dp else 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(if (isTightCell) 3.dp else 4.dp)
+            Box(
+                modifier = Modifier
+                    .padding(if (isTightCell) 3.dp else 4.dp)
+                    .size(btnSize)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                    .clickable {
+                        val cfgInfo = info ?: return@clickable
+                        haptics.tick()
+                        onConfigureSystemWidget(widget.appWidgetId, cfgInfo)
+                    },
+                contentAlignment = Alignment.Center
             ) {
-                if (hasAppSettings && info != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(btnSize)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                            .clickable {
-                                haptics.tick()
-                                onConfigureSystemWidget(widget.appWidgetId, info)
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = "Widget settings",
-                            tint = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.size(btnIconSize)
-                        )
-                    }
-                }
-                Box(
-                    modifier = Modifier
-                        .size(btnSize)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.errorContainer)
-                        .clickable {
-                            haptics.tick()
-                            onDelete()
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Remove widget",
-                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                        modifier = Modifier.size(btnIconSize)
-                    )
-                }
+                Icon(
+                    imageVector = Icons.Outlined.Settings,
+                    contentDescription = "Widget settings",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(btnIconSize)
+                )
             }
         }
 

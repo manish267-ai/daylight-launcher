@@ -30,6 +30,7 @@ class PreferencesRepository(private val context: Context) {
             AppIconShape.valueOf(prefs.getString(KEY_ICON_SHAPE, AppIconShape.ORIGINAL.name)!!)
         }.getOrDefault(AppIconShape.ORIGINAL)
         val iconPackPkg = prefs.getString(KEY_ICON_PACK_PKG, null)?.ifBlank { null }
+        val matchIconPackTheme = prefs.getBoolean(KEY_MATCH_ICON_PACK_THEME, false)
 
         val shortcutCols = prefs.getInt(KEY_SHORTCUT_COLS, 4).coerceIn(3, 5)
         val shortcutRows = prefs.getInt(KEY_SHORTCUT_ROWS, 1).coerceIn(1, 4)
@@ -73,6 +74,7 @@ class PreferencesRepository(private val context: Context) {
             hasCustomWallpaper = customWallpaperFile.exists(),
             appIconShape = iconShape,
             selectedIconPackPackage = iconPackPkg,
+            matchIconPackToTheme = matchIconPackTheme,
             shortcutColumns = shortcutCols,
             shortcutRows = shortcutRows,
             shortcutLayoutStyle = layoutStyle,
@@ -116,6 +118,7 @@ class PreferencesRepository(private val context: Context) {
     fun saveWallpaperScrim(alpha: Float) = prefs.edit().putFloat(KEY_WALLPAPER_SCRIM, alpha.coerceIn(0f, 1f)).apply()
     fun saveIconShape(shape: AppIconShape) = prefs.edit().putString(KEY_ICON_SHAPE, shape.name).apply()
     fun saveIconPack(packageName: String?) = prefs.edit().putString(KEY_ICON_PACK_PKG, packageName ?: "").apply()
+    fun saveMatchIconPackToTheme(enabled: Boolean) = prefs.edit().putBoolean(KEY_MATCH_ICON_PACK_THEME, enabled).apply()
 
     fun saveShortcutGrid(cols: Int, rows: Int) {
         prefs.edit()
@@ -152,6 +155,40 @@ class PreferencesRepository(private val context: Context) {
 
     fun getSavedRingVolume(defaultVol: Int): Int =
         prefs.getInt(KEY_SAVED_RING_VOLUME, defaultVol).coerceAtLeast(1)
+
+    fun saveNormalVolumes(volumes: Map<Int, Int>) {
+        val obj = JSONObject()
+        volumes.forEach { (stream, vol) ->
+            if (vol >= 0) obj.put(stream.toString(), vol)
+        }
+        prefs.edit().putString(KEY_SAVED_NORMAL_VOLUMES, obj.toString()).apply()
+    }
+
+    fun loadNormalVolumes(): Map<Int, Int> {
+        val raw = prefs.getString(KEY_SAVED_NORMAL_VOLUMES, null).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            buildMap {
+                obj.keys().forEach { key ->
+                    val stream = key.toIntOrNull() ?: return@forEach
+                    val vol = obj.optInt(key, -1)
+                    if (vol >= 0) put(stream, vol)
+                }
+            }
+        }.getOrDefault(emptyMap())
+    }
+
+    fun clearSavedVolumes() {
+        prefs.edit().remove(KEY_SAVED_NORMAL_VOLUMES).apply()
+    }
+
+    fun setSilentModeActive(active: Boolean) {
+        prefs.edit().putBoolean(KEY_SILENT_MODE_ACTIVE, active).apply()
+    }
+
+    fun isSilentModeActive(): Boolean =
+        prefs.getBoolean(KEY_SILENT_MODE_ACTIVE, false)
 
     fun saveShortcuts(slots: List<QuickActionSlot>) {
         val array = JSONArray()
@@ -191,6 +228,9 @@ class PreferencesRepository(private val context: Context) {
                     .put("spanY", w.spanY)
                     .put("cellX", w.cellX)
                     .put("cellY", w.cellY)
+                    .put("iconPackage", w.iconPackage ?: "")
+                    .put("iconShape", w.iconShape.name)
+                    .put("shortcutId", w.shortcutId ?: "")
             )
         }
         prefs.edit().putString(KEY_WIDGETS_JSON, arr.toString()).apply()
@@ -260,7 +300,12 @@ class PreferencesRepository(private val context: Context) {
                     val cellY = if (hasGridCoords) obj.optInt("cellY", fallbackY).coerceAtLeast(0) else fallbackY
                     fallbackY = maxOf(fallbackY + spanY, cellY + spanY)
                     val appWidgetId = obj.optInt("appWidgetId", -1)
-                    if (appWidgetId == -1) continue
+                    val iconPackage = obj.optString("iconPackage", "").ifBlank { null }
+                    if (appWidgetId == -1 && iconPackage == null) continue
+                    val iconShape = runCatching {
+                        IconWidgetShape.valueOf(obj.optString("iconShape", IconWidgetShape.COOKIE_7.name))
+                    }.getOrDefault(IconWidgetShape.COOKIE_7)
+                    val shortcutId = obj.optString("shortcutId", "").ifBlank { null }
                     add(
                         LauncherWidget(
                             id = obj.getString("id"),
@@ -270,7 +315,10 @@ class PreferencesRepository(private val context: Context) {
                             spanX = spanX,
                             spanY = spanY,
                             cellX = cellX,
-                            cellY = cellY
+                            cellY = cellY,
+                            iconPackage = iconPackage,
+                            iconShape = iconShape,
+                            shortcutId = shortcutId
                         )
                     )
                 }
@@ -332,6 +380,7 @@ class PreferencesRepository(private val context: Context) {
         private const val KEY_WALLPAPER_SCRIM = "wallpaper_scrim"
         private const val KEY_ICON_SHAPE = "icon_shape"
         private const val KEY_ICON_PACK_PKG = "icon_pack_pkg"
+        private const val KEY_MATCH_ICON_PACK_THEME = "match_icon_pack_theme"
         private const val KEY_SHORTCUT_COLS = "shortcut_cols"
         private const val KEY_SHORTCUT_ROWS = "shortcut_rows"
         private const val KEY_SHORTCUT_LAYOUT = "shortcut_layout"
@@ -352,6 +401,8 @@ class PreferencesRepository(private val context: Context) {
         private const val KEY_CUSTOM_APP_LABELS = "custom_app_labels"
         private const val KEY_CUSTOM_APP_ICONS = "custom_app_icons"
         private const val KEY_SAVED_RING_VOLUME = "saved_ring_volume"
+        private const val KEY_SAVED_NORMAL_VOLUMES = "saved_normal_volumes_json"
+        private const val KEY_SILENT_MODE_ACTIVE = "silent_mode_active"
         private const val KEY_SHORTCUTS_JSON = "shortcuts_v3_json"
         private const val KEY_GREETING_STYLE = "greeting_style"
         private const val KEY_HAPTICS = "haptics"

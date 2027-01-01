@@ -7,8 +7,11 @@ import android.content.res.Resources
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Color
 import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.PorterDuffXfermode
+import android.graphics.drawable.AdaptiveIconDrawable
 import android.graphics.drawable.Drawable
 import android.os.Build
 import androidx.compose.ui.graphics.ImageBitmap
@@ -16,6 +19,12 @@ import androidx.compose.ui.graphics.asImageBitmap
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
 import kotlin.math.abs
+
+data class IconTintColors(
+    val bgArgb: Int,
+    val fgArgb: Int,
+    val cacheKey: String
+)
 
 data class IconPackInfo(
     val packageName: String,
@@ -38,7 +47,12 @@ class LoadedIconPack(
     private fun resolveDrawableId(name: String): Int =
         resIdCache.getOrPut(name) { resources.getIdentifier(name, "drawable", packageName) }
 
-    fun loadIconBitmapFor(componentName: String, packageName: String, fallbackDrawable: Drawable): Bitmap? {
+    fun loadIconBitmapFor(
+        componentName: String,
+        packageName: String,
+        fallbackDrawable: Drawable,
+        tint: IconTintColors? = null
+    ): Bitmap? {
         val exactKey = "ComponentInfo{$componentName}"
         val drawableName = componentMap[exactKey]
             ?: componentMap[componentName]
@@ -49,13 +63,20 @@ class LoadedIconPack(
             if (resId != 0) {
                 runCatching {
                     val d = resources.getDrawable(resId, null)
-                    return renderDrawableToBitmap(d, 128)
+                    return if (tint != null) {
+                        IconPackManager.recolorDrawableToPreset(d, tint, 128)
+                    } else {
+                        renderDrawableToBitmap(d, 128)
+                    }
                 }
             }
         }
 
         if (iconBacks.isNotEmpty() || iconMask != null || iconUpon != null) {
-            return runCatching { compositeUnthemedIconToBitmap(packageName, fallbackDrawable, 128) }.getOrNull()
+            return runCatching {
+                val bmp = compositeUnthemedIconToBitmap(packageName, fallbackDrawable, 128)
+                if (tint != null) IconPackManager.mapBitmapToPresetDuotone(bmp, tint.bgArgb, tint.fgArgb) else bmp
+            }.getOrNull()
         }
         return null
     }
@@ -270,18 +291,170 @@ object IconPackManager {
         }.getOrDefault(emptyList())
     }
 
-    fun loadSingleDrawableBitmap(context: Context, packPackage: String, drawableName: String, size: Int = 128): Bitmap? {
+    fun loadSingleDrawableBitmap(
+        context: Context,
+        packPackage: String,
+        drawableName: String,
+        size: Int = 128,
+        tint: IconTintColors? = null
+    ): Bitmap? {
         return runCatching {
             val res = context.packageManager.getResourcesForApplication(packPackage)
             val id = res.getIdentifier(drawableName, "drawable", packPackage)
             if (id == 0) return null
             val d = res.getDrawable(id, null)
-            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-            val canvas = Canvas(bmp)
-            d.setBounds(0, 0, size, size)
-            d.draw(canvas)
-            bmp
+            if (tint != null) {
+                recolorDrawableToPreset(d, tint, size)
+            } else {
+                val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                val canvas = Canvas(bmp)
+                d.setBounds(0, 0, size, size)
+                d.draw(canvas)
+                bmp
+            }
         }.getOrNull()
+    }
+
+    fun recolorDrawableToPreset(drawable: Drawable, tint: IconTintColors, size: Int = 128): Bitmap {
+        // Always render the exact same composite drawable the icon pack normally displays
+        // (never swap in AdaptiveIconDrawable.monochrome, strip backgrounds, or alter bounds).
+        val copy = drawable.constantState?.newDrawable()?.mutate() ?: drawable.mutate()
+        val raw = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(raw)
+        copy.setBounds(0, 0, size, size)
+        copy.draw(canvas)
+        return mapBitmapToPresetDuotone(raw, tint.bgArgb, tint.fgArgb)
+    }
+
+    fun mapBitmapToPresetDuotone(src: Bitmap, bgArgb: Int, fgArgb: Int): Bitmap {
+        val w = src.width
+        val h = src.height
+        val count = w * h
+        val pixels = IntArray(count)
+        src.getPixels(pixels, 0, w, 0, 0, w, h)
+
+        var minLum = 1f
+        var maxLum = 0f
+        var opaqueCount = 0
+        val edgeLums = ArrayList<Float>(w * 2)
+        val edgeRs = ArrayList<Int>(w * 2)
+        val edgeGs = ArrayList<Int>(w * 2)
+        val edgeBs = ArrayList<Int>(w * 2)
+
+        for (y in 0 until h) {
+            for (x in 0 until w) {
+                val c = pixels[y * w + x]
+                val a = Color.alpha(c)
+                if (a >= 128) {
+                    val r = Color.red(c)
+                    val g = Color.green(c)
+                    val b = Color.blue(c)
+                    val lum = (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                    if (lum < minLum) minLum = lum
+                    if (lum > maxLum) maxLum = lum
+                    opaqueCount++
+
+                    // Sample outer ring of opaque icon pixels as the icon's background plate tone
+                    val nearEdge = (x in 4..(w - 5) && y in 4..(h - 5)) &&
+                        (Color.alpha(pixels[y * w + (x - 4)]) < 40 ||
+                            Color.alpha(pixels[y * w + (x + 4)]) < 40 ||
+                            Color.alpha(pixels[(y - 4) * w + x]) < 40 ||
+                            Color.alpha(pixels[(y + 4) * w + x]) < 40 ||
+                            x <= 8 || x >= w - 9 || y <= 8 || y >= h - 9)
+                    if (nearEdge && (x + y) % 3 == 0) {
+                        edgeLums.add(lum)
+                        edgeRs.add(r)
+                        edgeGs.add(g)
+                        edgeBs.add(b)
+                    }
+                }
+            }
+        }
+
+        if (opaqueCount == 0) return src
+
+        val transparentRatio = 1f - (opaqueCount.toFloat() / count.toFloat())
+        // Single-color glyph on transparent background (e.g. Arcticons / Whicons / Lines):
+        // tint the glyph directly and keep its original transparent background.
+        if (maxLum - minLum < 0.08f && transparentRatio > 0.30f) {
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                colorFilter = PorterDuffColorFilter(fgArgb, PorterDuff.Mode.SRC_IN)
+            }
+            canvas.drawBitmap(src, 0f, 0f, paint)
+            return out
+        }
+
+        val bgLum = if (edgeLums.isNotEmpty()) {
+            edgeLums.sort()
+            edgeLums[edgeLums.size / 2]
+        } else {
+            maxLum
+        }
+        val fgLum = if (abs(maxLum - bgLum) >= abs(minLum - bgLum)) maxLum else minLum
+        val lumSpan = fgLum - bgLum
+
+        val useColorDistance = abs(lumSpan) < 0.15f && edgeRs.isNotEmpty()
+        var bgSampleR = 0f
+        var bgSampleG = 0f
+        var bgSampleB = 0f
+        var maxDist = 0f
+        if (useColorDistance) {
+            edgeRs.sort()
+            edgeGs.sort()
+            edgeBs.sort()
+            bgSampleR = edgeRs[edgeRs.size / 2].toFloat()
+            bgSampleG = edgeGs[edgeGs.size / 2].toFloat()
+            bgSampleB = edgeBs[edgeBs.size / 2].toFloat()
+            for (i in 0 until count) {
+                val c = pixels[i]
+                if (Color.alpha(c) < 128) continue
+                val dr = Color.red(c) - bgSampleR
+                val dg = Color.green(c) - bgSampleG
+                val db = Color.blue(c) - bgSampleB
+                val dist = kotlin.math.sqrt((dr * dr + dg * dg + db * db).toDouble()).toFloat()
+                if (dist > maxDist) maxDist = dist
+            }
+        }
+        val safeLumSpan = if (abs(lumSpan) < 0.08f) (if (bgLum > 0.5f) -0.5f else 0.5f) else lumSpan
+
+        val bgR = Color.red(bgArgb)
+        val bgG = Color.green(bgArgb)
+        val bgB = Color.blue(bgArgb)
+        val fgR = Color.red(fgArgb)
+        val fgG = Color.green(fgArgb)
+        val fgB = Color.blue(fgArgb)
+
+        val outPixels = IntArray(count)
+        for (i in 0 until count) {
+            val c = pixels[i]
+            val a = Color.alpha(c)
+            if (a == 0) {
+                outPixels[i] = 0
+                continue
+            }
+            val rIn = Color.red(c)
+            val gIn = Color.green(c)
+            val bIn = Color.blue(c)
+            val t = if (useColorDistance && maxDist > 20f) {
+                val dr = rIn - bgSampleR
+                val dg = gIn - bgSampleG
+                val db = bIn - bgSampleB
+                (kotlin.math.sqrt((dr * dr + dg * dg + db * db).toDouble()).toFloat() / maxDist).coerceIn(0f, 1f)
+            } else {
+                val lum = (0.299f * rIn + 0.587f * gIn + 0.114f * bIn) / 255f
+                ((lum - bgLum) / safeLumSpan).coerceIn(0f, 1f)
+            }
+            val r = (bgR + (fgR - bgR) * t).toInt().coerceIn(0, 255)
+            val g = (bgG + (fgG - bgG) * t).toInt().coerceIn(0, 255)
+            val b = (bgB + (fgB - bgB) * t).toInt().coerceIn(0, 255)
+            outPixels[i] = Color.argb(a, r, g, b)
+        }
+
+        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        out.setPixels(outPixels, 0, w, 0, 0, w, h)
+        return out
     }
 
     private inline fun withXmlOrAssetParser(

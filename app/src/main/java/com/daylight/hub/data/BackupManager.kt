@@ -64,6 +64,7 @@ object BackupManager {
             put("wallpaperScrimAlpha", state.wallpaperScrimAlpha.toDouble())
             put("appIconShape", state.appIconShape.name)
             put("selectedIconPackPackage", state.selectedIconPackPackage ?: "")
+            put("matchIconPackToTheme", state.matchIconPackToTheme)
             put("shortcutColumns", state.shortcutColumns)
             put("shortcutRows", state.shortcutRows)
             put("shortcutLayoutStyle", state.shortcutLayoutStyle.name)
@@ -139,6 +140,9 @@ object BackupManager {
                     .put("spanY", w.spanY)
                     .put("cellX", w.cellX)
                     .put("cellY", w.cellY)
+                    .put("iconPackage", w.iconPackage ?: "")
+                    .put("iconShape", w.iconShape.name)
+                    .put("shortcutId", w.shortcutId ?: "")
             )
         }
         root.put("widgets", widgetsArr)
@@ -213,6 +217,9 @@ object BackupManager {
             runCatching { AppIconShape.valueOf(settings.optString("appIconShape")) }
                 .getOrNull()?.let { repository.saveIconShape(it) }
             repository.saveIconPack(settings.optString("selectedIconPackPackage", "").ifBlank { null })
+            if (settings.has("matchIconPackToTheme")) {
+                repository.saveMatchIconPackToTheme(settings.optBoolean("matchIconPackToTheme", false))
+            }
 
             val cols = settings.optInt("shortcutColumns", 4).coerceIn(3, 5)
             val rows = settings.optInt("shortcutRows", 1).coerceIn(1, 4)
@@ -355,6 +362,11 @@ object BackupManager {
             for (i in 0 until widgetsArr.length()) {
                 val obj = widgetsArr.optJSONObject(i) ?: continue
                 val oldId = obj.optInt("appWidgetId", -1)
+                val iconPackage = obj.optString("iconPackage", "").ifBlank { null }
+                val iconShape = runCatching {
+                    IconWidgetShape.valueOf(obj.optString("iconShape", IconWidgetShape.COOKIE_7.name))
+                }.getOrDefault(IconWidgetShape.COOKIE_7)
+                val shortcutId = obj.optString("shortcutId", "").ifBlank { null }
                 val providerStr = obj.optString("provider", "").ifBlank { null }
                 val providerCmp = providerStr?.let { ComponentName.unflattenFromString(it) }
                 val size = runCatching {
@@ -366,6 +378,25 @@ object BackupManager {
                 val cellY = obj.optInt("cellY", 0).coerceAtLeast(0)
                 val widgetIdKey = obj.optString("id").ifBlank { "widget-$i-${System.currentTimeMillis()}" }
                 val title = obj.optString("title", "Widget")
+
+                if (iconPackage != null) {
+                    restoredWidgets.add(
+                        LauncherWidget(
+                            id = widgetIdKey,
+                            title = title,
+                            appWidgetId = -1,
+                            size = size,
+                            spanX = spanX,
+                            spanY = spanY,
+                            cellX = cellX,
+                            cellY = cellY,
+                            iconPackage = iconPackage,
+                            iconShape = iconShape,
+                            shortcutId = shortcutId
+                        )
+                    )
+                    continue
+                }
 
                 val existingInfo = if (oldId != -1) {
                     runCatching { appWidgetManager?.getAppWidgetInfo(oldId) }.getOrNull()

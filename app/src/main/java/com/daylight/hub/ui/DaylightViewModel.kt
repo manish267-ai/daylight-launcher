@@ -15,6 +15,8 @@ import com.daylight.hub.data.DiscoverSite
 import com.daylight.hub.data.FaviconManager
 import com.daylight.hub.data.GreetingStyle
 import com.daylight.hub.data.IconPackManager
+import com.daylight.hub.data.IconTintColors
+import com.daylight.hub.data.IconWidgetShape
 import com.daylight.hub.data.InstalledAppInfo
 import com.daylight.hub.data.LauncherWidget
 import com.daylight.hub.data.PreferencesRepository
@@ -31,11 +33,14 @@ import com.daylight.hub.data.WidgetSize
 import com.daylight.hub.data.defaultDiscoverSites
 import com.daylight.hub.data.defaultShortcuts
 import com.daylight.hub.data.defaultWidgets
+import com.daylight.hub.ui.theme.resolveIconPresetColors
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Calendar
 import java.util.UUID
@@ -238,16 +243,25 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
     private val _state: MutableStateFlow<DaylightState>
     val state: StateFlow<DaylightState>
 
+    private var lastSystemDark: Boolean? = null
+
+    private fun activeIconTint(s: DaylightState): IconTintColors? {
+        if (!s.matchIconPackToTheme) return null
+        return resolveIconPresetColors(getApplication(), s.themePalette, s.themeMode)
+    }
+
     init {
         val ctx = application.applicationContext
         val initial = repository.loadState()
+        val initialTint = activeIconTint(initial)
         val priorityPkgs = initial.shortcuts.mapNotNull { it.customPackage }.toSet()
         // Synchronously preload Home shortcut icons from fast disk cache (<2ms!) so Frame 0 has ZERO flash!
         val preloadedIcons = DeviceHelper.preloadPriorityIconsSync(
             context = ctx,
             iconPackPackage = initial.selectedIconPackPackage,
             priorityPackages = priorityPkgs,
-            customAppIcons = initial.customAppIcons
+            customAppIcons = initial.customAppIcons,
+            iconTint = initialTint
         )
         // Synchronously preload offline-saved Discover favicons for instant display!
         val preloadedFavicons = FaviconManager.preloadFaviconsSync(ctx, initial.discoverSites)
@@ -266,24 +280,28 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
         refreshInstalledApps()
         refreshIconPacks()
         loadCustomWallpaperIfPresent()
-        if (initial.autoSyncFavicons && DeviceHelper.hasInternetConnection(ctx)) {
-            syncMissingFavicons()
-        }
     }
 
+    private var refreshAppsJob: Job? = null
+
     fun refreshInstalledApps(forceClearCache: Boolean = false) {
-        viewModelScope.launch(Dispatchers.IO) {
+        refreshAppsJob?.cancel()
+        refreshAppsJob = viewModelScope.launch(Dispatchers.IO) {
             val ctx = getApplication<Application>()
             if (forceClearCache) DeviceHelper.clearIconCache(ctx)
+            if (!isActive) return@launch
             val current = _state.value
             val packPkg = current.selectedIconPackPackage
+            val tint = activeIconTint(current)
             val priorityPkgs = current.shortcuts.mapNotNull { it.customPackage }.toSet()
             DeviceHelper.loadInstalledAppsProgressive(
                 context = ctx,
                 iconPackPackage = packPkg,
                 priorityPackages = priorityPkgs,
                 customAppIcons = current.customAppIcons,
+                iconTint = tint,
                 onBatchReady = { batch ->
+                    if (!isActive) return@loadInstalledAppsProgressive
                     val newPriority = if (priorityPkgs.isEmpty()) emptyMap() else {
                         batch.filter { priorityPkgs.contains(it.packageName) && it.iconBitmap != null }
                             .associate { it.packageName to it.iconBitmap!! }
@@ -387,12 +405,54 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
 
     fun setThemePalette(palette: ThemePalette) {
         repository.savePalette(palette)
-        _state.update { it.copy(themePalette = palette) }
+        val shouldRefresh = _state.value.matchIconPackToTheme &&
+            (!_state.value.selectedIconPackPackage.isNullOrBlank() || _state.value.customAppIcons.isNotEmpty())
+        _state.update {
+            it.copy(
+                themePalette = palette,
+                priorityIconMap = if (shouldRefresh) emptyMap() else it.priorityIconMap
+            )
+        }
+        if (shouldRefresh) refreshInstalledApps(forceClearCache = false)
     }
 
     fun setThemeMode(mode: ThemeMode) {
         repository.saveThemeMode(mode)
-        _state.update { it.copy(themeMode = mode) }
+        val shouldRefresh = _state.value.matchIconPackToTheme &&
+            (!_state.value.selectedIconPackPackage.isNullOrBlank() || _state.value.customAppIcons.isNotEmpty())
+        _state.update {
+            it.copy(
+                themeMode = mode,
+                priorityIconMap = if (shouldRefresh) emptyMap() else it.priorityIconMap
+            )
+        }
+        if (shouldRefresh) refreshInstalledApps(forceClearCache = false)
+    }
+
+    fun setMatchIconPackToTheme(enabled: Boolean) {
+        repository.saveMatchIconPackToTheme(enabled)
+        val hasPackIcons = !_state.value.selectedIconPackPackage.isNullOrBlank() || _state.value.customAppIcons.isNotEmpty()
+        _state.update {
+            it.copy(
+                matchIconPackToTheme = enabled,
+                priorityIconMap = if (hasPackIcons) emptyMap() else it.priorityIconMap
+            )
+        }
+        if (hasPackIcons) refreshInstalledApps(forceClearCache = false)
+    }
+
+    fun onSystemDarkChanged(isDark: Boolean) {
+        val prev = lastSystemDark
+        lastSystemDark = isDark
+        if (prev != null && prev != isDark) {
+            val s = _state.value
+            if (s.matchIconPackToTheme && s.themeMode == ThemeMode.SYSTEM &&
+                (!s.selectedIconPackPackage.isNullOrBlank() || s.customAppIcons.isNotEmpty())
+            ) {
+                _state.update { it.copy(priorityIconMap = emptyMap()) }
+                refreshInstalledApps(forceClearCache = false)
+            }
+        }
     }
 
     fun setWallpaperMode(mode: WallpaperMode) {
@@ -428,7 +488,7 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
                 showIconPackSheet = false
             )
         }
-        refreshInstalledApps(forceClearCache = true)
+        refreshInstalledApps(forceClearCache = false)
     }
 
     // Per-app custom icon picker (updates BOTH Home shortcuts and All Apps drawer instantly!)
@@ -456,7 +516,8 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
                 appPackage = appPackage,
                 customSpec = customSpec,
                 iconPackPackage = currentSnapshot.selectedIconPackPackage,
-                componentName = targetCmp
+                componentName = targetCmp,
+                iconTint = activeIconTint(currentSnapshot)
             )
             _state.update { current ->
                 val updatedApps = current.installedApps.map { app ->
@@ -834,6 +895,78 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun addAppIconWidget(packageName: String, label: String) {
+        _state.update { current ->
+            val cols = FIXED_WIDGET_COLUMNS
+            val (cx, cy) = findFreeWidgetCell(current.widgets, cols, 1, 1)
+            val newWidget = LauncherWidget(
+                id = UUID.randomUUID().toString(),
+                title = label.ifBlank { "App" },
+                appWidgetId = -1,
+                size = WidgetSize.COMPACT,
+                spanX = 1,
+                spanY = 1,
+                cellX = cx,
+                cellY = cy,
+                iconPackage = packageName,
+                iconShape = IconWidgetShape.COOKIE_7
+            )
+            val updated = current.widgets + newWidget
+            val neededRows = maxOf(1, updated.maxOfOrNull { it.cellY + it.spanY } ?: 0)
+            repository.saveWidgets(updated)
+            if (neededRows != current.widgetGridRows) repository.saveWidgetGridSize(cols, neededRows)
+            current.copy(
+                widgets = updated,
+                widgetGridColumns = cols,
+                widgetGridRows = neededRows
+            )
+        }
+    }
+
+    fun addAppShortcutWidget(packageName: String, shortcutId: String, label: String) {
+        _state.update { current ->
+            val cols = FIXED_WIDGET_COLUMNS
+            val (cx, cy) = findFreeWidgetCell(current.widgets, cols, 1, 1)
+            val newWidget = LauncherWidget(
+                id = UUID.randomUUID().toString(),
+                title = label.ifBlank { "Shortcut" },
+                appWidgetId = -1,
+                size = WidgetSize.COMPACT,
+                spanX = 1,
+                spanY = 1,
+                cellX = cx,
+                cellY = cy,
+                iconPackage = packageName,
+                iconShape = IconWidgetShape.COOKIE_7,
+                shortcutId = shortcutId
+            )
+            val updated = current.widgets + newWidget
+            val neededRows = maxOf(1, updated.maxOfOrNull { it.cellY + it.spanY } ?: 0)
+            repository.saveWidgets(updated)
+            if (neededRows != current.widgetGridRows) repository.saveWidgetGridSize(cols, neededRows)
+            current.copy(
+                widgets = updated,
+                widgetGridColumns = cols,
+                widgetGridRows = neededRows
+            )
+        }
+    }
+
+    fun cycleIconWidgetShape(widgetId: String) {
+        val shapes = IconWidgetShape.entries
+        _state.update { current ->
+            val updated = current.widgets.map { w ->
+                if (w.id == widgetId && w.isExpressiveTileWidget) {
+                    val nextIdx = (shapes.indexOf(w.iconShape) + 1) % shapes.size
+                    w.copy(iconShape = shapes[nextIdx])
+                } else w
+            }
+            if (updated == current.widgets) return@update current
+            repository.saveWidgets(updated)
+            current.copy(widgets = updated)
+        }
+    }
+
     fun addBuiltinFocusWidget() {
         _state.update { current ->
             val cols = FIXED_WIDGET_COLUMNS
@@ -918,8 +1051,8 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
             )
         }
 
-        if (_state.value.autoSyncFavicons) {
-            syncSingleFavicon(normalizedUrl, forceRefresh = existingId != null)
+        if (existingId == null && _state.value.autoSyncFavicons) {
+            syncSingleFavicon(normalizedUrl, forceRefresh = false)
         }
     }
 
@@ -991,7 +1124,6 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
     fun setAutoSyncFavicons(enabled: Boolean) {
         repository.saveAutoSyncFavicons(enabled)
         _state.update { it.copy(autoSyncFavicons = enabled) }
-        if (enabled) syncMissingFavicons()
     }
 
     fun setDiscoverSearchEngine(engine: SearchEngine) {
@@ -1074,9 +1206,6 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
                 offlineFaviconCount = offlineCount
             )
         }
-        if (_state.value.autoSyncFavicons && DeviceHelper.hasInternetConnection(ctx)) {
-            syncMissingFavicons()
-        }
     }
 
     fun resetDefaults(onDeleteWidgetId: (Int) -> Unit = {}) {
@@ -1141,7 +1270,6 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
             )
         }
         refreshInstalledApps(forceClearCache = true)
-        if (DeviceHelper.hasInternetConnection(getApplication())) syncMissingFavicons()
     }
 
     fun backupToUri(uri: Uri, appWidgetManager: AppWidgetManager?) {
@@ -1196,7 +1324,8 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
                     context = ctx,
                     iconPackPackage = reloaded.selectedIconPackPackage,
                     priorityPackages = priorityPkgs,
-                    customAppIcons = reloaded.customAppIcons
+                    customAppIcons = reloaded.customAppIcons,
+                    iconTint = activeIconTint(reloaded)
                 )
                 val preloadedFavicons = FaviconManager.preloadFaviconsSync(ctx, reloaded.discoverSites)
                 val offlineCount = FaviconManager.countSavedIcons(ctx, reloaded.discoverSites)
@@ -1233,9 +1362,6 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
                     if (bmp != null) _state.update { it.copy(customWallpaperBitmap = bmp) }
                 }
                 refreshInstalledApps(forceClearCache = false)
-                if (reloaded.autoSyncFavicons && DeviceHelper.hasInternetConnection(ctx)) {
-                    syncMissingFavicons()
-                }
             }.onFailure {
                 _state.update {
                     it.copy(

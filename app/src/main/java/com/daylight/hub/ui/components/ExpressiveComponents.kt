@@ -405,7 +405,7 @@ fun ShortcutTile(
                 Text(
                     text = label,
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                    color = if (isEmptySlot) animatedContentColor else MaterialTheme.colorScheme.onBackground,
+                    color = animatedContentColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

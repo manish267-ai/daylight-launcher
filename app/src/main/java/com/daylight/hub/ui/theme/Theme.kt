@@ -1,5 +1,7 @@
 package com.daylight.hub.ui.theme
 
+import android.content.Context
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -19,12 +21,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.daylight.hub.data.IconTintColors
 import com.daylight.hub.data.ThemeMode
 import com.daylight.hub.data.ThemePalette
 
@@ -469,6 +473,45 @@ fun sampleBitmapAverageColor(imageBitmap: ImageBitmap?): Color? {
     }.getOrNull()
 }
 
+fun resolveIconPresetColors(
+    context: Context,
+    palette: ThemePalette,
+    themeMode: ThemeMode
+): IconTintColors {
+    val darkTheme = when (themeMode) {
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+        ThemeMode.SYSTEM -> {
+            val night = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            night == Configuration.UI_MODE_NIGHT_YES
+        }
+    }
+    val key = "${palette.name}_${if (darkTheme) "D" else "L"}_v4"
+    if (palette == ThemePalette.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        val bg = context.getColor(
+            if (darkTheme) android.R.color.system_accent2_800 else android.R.color.system_accent1_100
+        )
+        val fg = context.getColor(
+            if (darkTheme) android.R.color.system_accent1_200 else android.R.color.system_accent1_700
+        )
+        return IconTintColors(bgArgb = bg, fgArgb = fg, cacheKey = key)
+    }
+    val scheme = when (palette) {
+        ThemePalette.DYNAMIC, ThemePalette.WARM_CREAM -> if (darkTheme) WarmCreamDark else WarmCreamLight
+        ThemePalette.SAGE -> if (darkTheme) sageDark() else sageLight()
+        ThemePalette.ROSE -> if (darkTheme) roseDark() else roseLight()
+        ThemePalette.SKY -> if (darkTheme) skyDark() else skyLight()
+        ThemePalette.LAVENDER -> if (darkTheme) lavenderDark() else lavenderLight()
+    }
+    val bgColor = if (darkTheme) scheme.secondaryContainer else scheme.primaryContainer
+    val fgColor = adaptiveContentColor(bgColor, preferred = scheme.primary)
+    return IconTintColors(
+        bgArgb = bgColor.toArgb(),
+        fgArgb = fgColor.toArgb(),
+        cacheKey = key
+    )
+}
+
 @Composable
 fun DaylightTheme(
     palette: ThemePalette,
@@ -512,11 +555,14 @@ fun DaylightTheme(
     }
     val colorScheme = baseScheme.copy(
         onBackground = adaptiveContentColor(effectiveBg, preferred = baseScheme.onBackground),
-        onSurface = adaptiveContentColor(baseScheme.surface, preferred = baseScheme.onSurface),
+        onSurface = adaptiveContentColor(baseScheme.surfaceContainerHigh, preferred = baseScheme.onSurface),
+        onSurfaceVariant = adaptiveContentColor(baseScheme.surfaceContainerHigh, preferred = baseScheme.onSurfaceVariant),
         onPrimary = adaptiveContentColor(baseScheme.primary, preferred = baseScheme.onPrimary),
         onPrimaryContainer = adaptiveContentColor(baseScheme.primaryContainer, preferred = baseScheme.onPrimaryContainer),
         onSecondaryContainer = adaptiveContentColor(baseScheme.secondaryContainer, preferred = baseScheme.onSecondaryContainer),
-        onTertiaryContainer = adaptiveContentColor(baseScheme.tertiaryContainer, preferred = baseScheme.onTertiaryContainer)
+        onTertiaryContainer = adaptiveContentColor(baseScheme.tertiaryContainer, preferred = baseScheme.onTertiaryContainer),
+        onError = adaptiveContentColor(baseScheme.error, preferred = baseScheme.onError),
+        onErrorContainer = adaptiveContentColor(baseScheme.errorContainer, preferred = baseScheme.onErrorContainer)
     )
 
     // Properly harmonize EVERY icon & container tint with dynamic Material You tokens + contrast checks!
