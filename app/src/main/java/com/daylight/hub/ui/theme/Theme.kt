@@ -17,8 +17,10 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.toArgb
@@ -31,6 +33,34 @@ import androidx.compose.ui.unit.sp
 import com.daylight.hub.data.IconTintColors
 import com.daylight.hub.data.ThemeMode
 import com.daylight.hub.data.ThemePalette
+
+val LocalHasWallpaper = staticCompositionLocalOf { false }
+
+/**
+ * Adds an adaptive protective drop shadow / soft halo when text is drawn directly over
+ * a system or custom photo wallpaper so text stays legible across bright and dark areas.
+ */
+@Composable
+fun wallpaperTextShadow(
+    textColor: Color = MaterialTheme.colorScheme.onBackground,
+    strong: Boolean = false
+): Shadow? {
+    if (!LocalHasWallpaper.current) return null
+    val lightText = !isColorDark(textColor)
+    return if (lightText) {
+        Shadow(
+            color = Color.Black.copy(alpha = if (strong) 0.72f else 0.62f),
+            offset = Offset(0f, if (strong) 2f else 1.5f),
+            blurRadius = if (strong) 10f else 7f
+        )
+    } else {
+        Shadow(
+            color = Color.White.copy(alpha = if (strong) 0.80f else 0.70f),
+            offset = Offset(0f, 1f),
+            blurRadius = if (strong) 9f else 6f
+        )
+    }
+}
 
 data class DaylightExtraColors(
     val actionNeutralBg: Color,
@@ -104,7 +134,7 @@ private val WarmCreamLight = lightColorScheme(
     surfaceContainer = Color(0xFFF2EDE6),
     surfaceContainerHigh = Color(0xFFE9E2D9),
     surfaceContainerHighest = Color(0xFFE1D9CE),
-    outline = Color(0xFF8C8276),
+    outline = Color(0xFF7D7469),
     outlineVariant = Color(0xFFD8CFC3)
 )
 
@@ -332,6 +362,63 @@ private fun lavenderDark() = WarmCreamDark.copy(
     outlineVariant = Color(0xFF494550)
 )
 
+// Material You Monochrome (pure achromatic grayscale, chroma = 0)
+private val MonoLight = lightColorScheme(
+    primary = Color(0xFF000000),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF3B3B3B),
+    onPrimaryContainer = Color(0xFFFFFFFF),
+    secondary = Color(0xFF5E5E5E),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFD4D4D4),
+    onSecondaryContainer = Color(0xFF1B1B1B),
+    tertiary = Color(0xFF3B3B3B),
+    onTertiary = Color(0xFFE2E2E2),
+    tertiaryContainer = Color(0xFFDCDCDC),
+    onTertiaryContainer = Color(0xFF1B1B1B),
+    background = Color(0xFFF9F9F9),
+    onBackground = Color(0xFF1B1B1B),
+    surface = Color(0xFFF9F9F9),
+    onSurface = Color(0xFF1B1B1B),
+    surfaceVariant = Color(0xFFE2E2E2),
+    onSurfaceVariant = Color(0xFF474747),
+    surfaceContainerLowest = Color(0xFFFFFFFF),
+    surfaceContainerLow = Color(0xFFF3F3F3),
+    surfaceContainer = Color(0xFFEEEEEE),
+    surfaceContainerHigh = Color(0xFFE8E8E8),
+    surfaceContainerHighest = Color(0xFFE2E2E2),
+    outline = Color(0xFF777777),
+    outlineVariant = Color(0xFFC6C6C6)
+)
+
+private val MonoDark = darkColorScheme(
+    primary = Color(0xFFFFFFFF),
+    onPrimary = Color(0xFF1B1B1B),
+    primaryContainer = Color(0xFFD4D4D4),
+    onPrimaryContainer = Color(0xFF000000),
+    secondary = Color(0xFFC6C6C6),
+    onSecondary = Color(0xFF1B1B1B),
+    secondaryContainer = Color(0xFF474747),
+    onSecondaryContainer = Color(0xFFE2E2E2),
+    tertiary = Color(0xFFE2E2E2),
+    onTertiary = Color(0xFF1B1B1B),
+    tertiaryContainer = Color(0xFF525252),
+    onTertiaryContainer = Color(0xFFF3F3F3),
+    background = Color(0xFF131313),
+    onBackground = Color(0xFFE2E2E2),
+    surface = Color(0xFF131313),
+    onSurface = Color(0xFFE2E2E2),
+    surfaceVariant = Color(0xFF474747),
+    onSurfaceVariant = Color(0xFFC6C6C6),
+    surfaceContainerLowest = Color(0xFF0E0E0E),
+    surfaceContainerLow = Color(0xFF1B1B1B),
+    surfaceContainer = Color(0xFF1F1F1F),
+    surfaceContainerHigh = Color(0xFF2A2A2A),
+    surfaceContainerHighest = Color(0xFF353535),
+    outline = Color(0xFF919191),
+    outlineVariant = Color(0xFF474747)
+)
+
 private val DaylightTypography = Typography(
     displayMedium = TextStyle(
         fontFamily = FontFamily.SansSerif,
@@ -478,6 +565,7 @@ fun resolveIconPresetColors(
     palette: ThemePalette,
     themeMode: ThemeMode
 ): IconTintColors {
+    val isMono = palette == ThemePalette.MONO
     val darkTheme = when (themeMode) {
         ThemeMode.LIGHT -> false
         ThemeMode.DARK -> true
@@ -486,18 +574,32 @@ fun resolveIconPresetColors(
             night == Configuration.UI_MODE_NIGHT_YES
         }
     }
-    val key = "${palette.name}_${if (darkTheme) "D" else "L"}_v4"
+    if (isMono) {
+        val scheme = if (darkTheme) MonoDark else MonoLight
+        val bgColor = scheme.secondaryContainer
+        val fgColor = adaptiveContentColor(bgColor, preferred = scheme.primary)
+        val key = "MONO_${if (darkTheme) "D" else "L"}_v4"
+        return IconTintColors(
+            bgArgb = bgColor.toArgb(),
+            fgArgb = fgColor.toArgb(),
+            cacheKey = key
+        )
+    }
+    val baseKey = "${palette.name}_${if (darkTheme) "D" else "L"}_v4"
     if (palette == ThemePalette.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val bg = context.getColor(
             if (darkTheme) android.R.color.system_accent2_800 else android.R.color.system_accent1_100
         )
-        val fg = context.getColor(
+        val rawFg = context.getColor(
             if (darkTheme) android.R.color.system_accent1_200 else android.R.color.system_accent1_700
         )
+        val fg = adaptiveContentColor(Color(bg), preferred = Color(rawFg)).toArgb()
+        val key = "${palette.name}_${if (darkTheme) "D" else "L"}_${Integer.toHexString(bg)}_${Integer.toHexString(fg)}_v4"
         return IconTintColors(bgArgb = bg, fgArgb = fg, cacheKey = key)
     }
+    val key = baseKey
     val scheme = when (palette) {
-        ThemePalette.DYNAMIC, ThemePalette.WARM_CREAM -> if (darkTheme) WarmCreamDark else WarmCreamLight
+        ThemePalette.DYNAMIC, ThemePalette.MONO, ThemePalette.WARM_CREAM -> if (darkTheme) WarmCreamDark else WarmCreamLight
         ThemePalette.SAGE -> if (darkTheme) sageDark() else sageLight()
         ThemePalette.ROSE -> if (darkTheme) roseDark() else roseLight()
         ThemePalette.SKY -> if (darkTheme) skyDark() else skyLight()
@@ -517,10 +619,13 @@ fun DaylightTheme(
     palette: ThemePalette,
     themeMode: ThemeMode,
     wallpaperBaseColor: Color? = null,
+    wallpaperEffect: com.daylight.hub.data.WallpaperEffect = com.daylight.hub.data.WallpaperEffect.AUTO,
     wallpaperScrimAlpha: Float = 0f,
+    hasWallpaper: Boolean = wallpaperBaseColor != null,
     content: @Composable () -> Unit
 ) {
     val systemDark = isSystemInDarkTheme()
+    val isMono = palette == ThemePalette.MONO
     val darkTheme = when (themeMode) {
         ThemeMode.SYSTEM -> systemDark
         ThemeMode.LIGHT -> false
@@ -538,6 +643,7 @@ fun DaylightTheme(
                 if (darkTheme) WarmCreamDark else WarmCreamLight
             }
         }
+        ThemePalette.MONO -> if (darkTheme) MonoDark else MonoLight
         ThemePalette.WARM_CREAM -> if (darkTheme) WarmCreamDark else WarmCreamLight
         ThemePalette.SAGE -> if (darkTheme) sageDark() else sageLight()
         ThemePalette.ROSE -> if (darkTheme) roseDark() else roseLight()
@@ -546,18 +652,28 @@ fun DaylightTheme(
     }
 
     // Automatically compute high-contrast text color against the actual rendered background
-    // (including custom/system wallpaper blended with the active scrim).
+    // (including custom/system wallpaper blended with the active wallpaper effect).
     val effectiveBg = if (wallpaperBaseColor != null) {
-        val scrim = if (darkTheme) Color.Black else baseScheme.background
-        compositeOver(scrim, wallpaperBaseColor, wallpaperScrimAlpha)
+        when (wallpaperEffect) {
+            com.daylight.hub.data.WallpaperEffect.DARK -> compositeOver(Color.Black, wallpaperBaseColor, wallpaperScrimAlpha)
+            com.daylight.hub.data.WallpaperEffect.LIGHT -> compositeOver(Color.White, wallpaperBaseColor, wallpaperScrimAlpha)
+            com.daylight.hub.data.WallpaperEffect.AUTO -> {
+                val autoScrim = if (isColorDark(wallpaperBaseColor)) Color.Black else Color.White
+                compositeOver(autoScrim, wallpaperBaseColor, wallpaperScrimAlpha)
+            }
+            com.daylight.hub.data.WallpaperEffect.BLUR -> wallpaperBaseColor
+        }
     } else {
         baseScheme.background
     }
+    val surfaceCheckBg = if (darkTheme) baseScheme.surfaceContainerHighest else baseScheme.surfaceContainerHigh
     val colorScheme = baseScheme.copy(
         onBackground = adaptiveContentColor(effectiveBg, preferred = baseScheme.onBackground),
-        onSurface = adaptiveContentColor(baseScheme.surfaceContainerHigh, preferred = baseScheme.onSurface),
-        onSurfaceVariant = adaptiveContentColor(baseScheme.surfaceContainerHigh, preferred = baseScheme.onSurfaceVariant),
+        onSurface = adaptiveContentColor(surfaceCheckBg, preferred = baseScheme.onSurface),
+        onSurfaceVariant = adaptiveContentColor(surfaceCheckBg, preferred = baseScheme.onSurfaceVariant),
         onPrimary = adaptiveContentColor(baseScheme.primary, preferred = baseScheme.onPrimary),
+        onSecondary = adaptiveContentColor(baseScheme.secondary, preferred = baseScheme.onSecondary),
+        onTertiary = adaptiveContentColor(baseScheme.tertiary, preferred = baseScheme.onTertiary),
         onPrimaryContainer = adaptiveContentColor(baseScheme.primaryContainer, preferred = baseScheme.onPrimaryContainer),
         onSecondaryContainer = adaptiveContentColor(baseScheme.secondaryContainer, preferred = baseScheme.onSecondaryContainer),
         onTertiaryContainer = adaptiveContentColor(baseScheme.tertiaryContainer, preferred = baseScheme.onTertiaryContainer),
@@ -566,7 +682,30 @@ fun DaylightTheme(
     )
 
     // Properly harmonize EVERY icon & container tint with dynamic Material You tokens + contrast checks!
-    val rawExtra = if (isDynamicActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val rawExtra = if (isMono) {
+        DaylightExtraColors(
+            actionNeutralBg = colorScheme.surfaceContainerHigh,
+            actionNeutralIcon = colorScheme.onSurface,
+            actionRoseBg = colorScheme.tertiaryContainer,
+            actionRoseIcon = colorScheme.onTertiaryContainer,
+            actionMintBg = colorScheme.secondaryContainer,
+            actionMintIcon = colorScheme.onSecondaryContainer,
+            actionStoneBg = colorScheme.primaryContainer,
+            actionStoneIcon = colorScheme.onPrimaryContainer,
+            searchBarBg = colorScheme.surfaceContainerHighest,
+            navBarBg = colorScheme.surfaceContainerLow,
+            navIndicatorBg = colorScheme.primaryContainer,
+            navIconActive = colorScheme.onPrimaryContainer,
+            navIconInactive = colorScheme.onSurfaceVariant,
+            cardElevatedBg = if (darkTheme) colorScheme.surfaceContainer else colorScheme.surfaceContainerLowest,
+            toggleActiveBg = colorScheme.primary,
+            toggleActiveIcon = colorScheme.onPrimary,
+            toggleInactiveBg = colorScheme.secondaryContainer,
+            toggleInactiveIcon = colorScheme.onSecondaryContainer,
+            sunColor = if (darkTheme) Color(0xFFE2E2E2) else Color(0xFF3B3B3B),
+            cloudColor = if (darkTheme) Color(0xFF919191) else Color(0xFF777777)
+        )
+    } else if (isDynamicActive && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         val shortcutBg = Color(
             context.getColor(
                 if (darkTheme) android.R.color.system_accent2_800 else android.R.color.system_accent1_100
@@ -592,8 +731,8 @@ fun DaylightTheme(
             navIconActive = colorScheme.onSecondaryContainer,
             navIconInactive = colorScheme.onSurfaceVariant,
             cardElevatedBg = colorScheme.surfaceContainerLow,
-            toggleActiveBg = shortcutBg,
-            toggleActiveIcon = shortcutFg,
+            toggleActiveBg = colorScheme.primary,
+            toggleActiveIcon = colorScheme.onPrimary,
             toggleInactiveBg = shortcutBg,
             toggleInactiveIcon = shortcutFg,
             sunColor = colorScheme.tertiary,
@@ -615,10 +754,10 @@ fun DaylightTheme(
             navIconActive = colorScheme.onPrimaryContainer,
             navIconInactive = colorScheme.onSurfaceVariant,
             cardElevatedBg = colorScheme.surfaceContainer,
-            toggleActiveBg = colorScheme.secondaryContainer,
-            toggleActiveIcon = colorScheme.primary,
+            toggleActiveBg = colorScheme.primary,
+            toggleActiveIcon = colorScheme.onPrimary,
             toggleInactiveBg = colorScheme.secondaryContainer,
-            toggleInactiveIcon = colorScheme.primary,
+            toggleInactiveIcon = colorScheme.onSecondaryContainer,
             sunColor = Color(0xFFF5D160),
             cloudColor = Color(0xFFCBD4E0)
         )
@@ -630,16 +769,16 @@ fun DaylightTheme(
             actionRoseIcon = if (palette == ThemePalette.WARM_CREAM) Color(0xFF2C171B) else colorScheme.onTertiaryContainer,
             actionMintBg = if (palette == ThemePalette.WARM_CREAM) Color(0xFFD8ECD5) else colorScheme.secondaryContainer,
             actionMintIcon = if (palette == ThemePalette.WARM_CREAM) Color(0xFF172B17) else colorScheme.onSecondaryContainer,
-            actionStoneBg = colorScheme.surfaceContainerLowest,
-            actionStoneIcon = colorScheme.onSurface,
+            actionStoneBg = colorScheme.primaryContainer,
+            actionStoneIcon = colorScheme.onPrimaryContainer,
             searchBarBg = if (palette == ThemePalette.WARM_CREAM) Color(0xFFE4DDD4) else colorScheme.surfaceContainerHigh,
             navBarBg = if (palette == ThemePalette.WARM_CREAM) Color(0xFFFAF7F2) else colorScheme.surfaceContainerLowest,
             navIndicatorBg = colorScheme.primaryContainer,
             navIconActive = colorScheme.onPrimaryContainer,
             navIconInactive = colorScheme.onSurfaceVariant,
             cardElevatedBg = colorScheme.surfaceContainerLowest,
-            toggleActiveBg = colorScheme.primaryContainer,
-            toggleActiveIcon = colorScheme.primary,
+            toggleActiveBg = colorScheme.primary,
+            toggleActiveIcon = colorScheme.onPrimary,
             toggleInactiveBg = colorScheme.primaryContainer,
             toggleInactiveIcon = colorScheme.primary,
             sunColor = Color(0xFFF2C94C),
@@ -658,7 +797,10 @@ fun DaylightTheme(
         toggleInactiveIcon = adaptiveContentColor(rawExtra.toggleInactiveBg, preferred = rawExtra.toggleInactiveIcon)
     )
 
-    CompositionLocalProvider(LocalDaylightColors provides extraColors) {
+    CompositionLocalProvider(
+        LocalDaylightColors provides extraColors,
+        LocalHasWallpaper provides hasWallpaper
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = DaylightTypography,

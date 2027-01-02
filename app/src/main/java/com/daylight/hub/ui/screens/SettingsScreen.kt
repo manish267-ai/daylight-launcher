@@ -105,10 +105,14 @@ fun SettingsScreen(
             .padding(top = 18.dp)
     ) {
         // Fixed title pinned cleanly in place while scrolling (no separator line)
+        val settingsHeadingColor = MaterialTheme.colorScheme.onBackground
         Text(
             text = "Settings",
-            style = MaterialTheme.typography.displayMedium.copy(fontSize = 32.sp),
-            color = MaterialTheme.colorScheme.onBackground,
+            style = MaterialTheme.typography.displayMedium.copy(
+                fontSize = 32.sp,
+                shadow = com.daylight.hub.ui.theme.wallpaperTextShadow(settingsHeadingColor, strong = true)
+            ),
+            color = settingsHeadingColor,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 22.dp)
@@ -125,9 +129,19 @@ fun SettingsScreen(
         ) {
 
             // Compact Default Launcher Status Card
+            val launcherCardBg by androidx.compose.animation.animateColorAsState(
+                targetValue = if (state.isDefaultLauncher) extra.actionMintBg else MaterialTheme.colorScheme.primaryContainer,
+                animationSpec = androidx.compose.animation.core.tween(220),
+                label = "defaultLauncherBg"
+            )
+            val launcherContentColor by androidx.compose.animation.animateColorAsState(
+                targetValue = if (state.isDefaultLauncher) extra.actionMintIcon else MaterialTheme.colorScheme.onPrimaryContainer,
+                animationSpec = androidx.compose.animation.core.tween(220),
+                label = "defaultLauncherFg"
+            )
             ExpressiveSurfaceCard(
                 modifier = Modifier.fillMaxWidth(),
-                containerColor = if (state.isDefaultLauncher) extra.actionMintBg else MaterialTheme.colorScheme.primaryContainer,
+                containerColor = launcherCardBg,
                 cornerRadius = 24.dp,
                 onClick = onSetDefaultLauncher
             ) {
@@ -141,37 +155,46 @@ fun SettingsScreen(
                         modifier = Modifier
                             .size(40.dp)
                             .clip(CircleShape)
-                            .background(
-                                if (state.isDefaultLauncher) extra.actionMintIcon.copy(alpha = 0.14f)
-                                else MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f)
-                            ),
+                            .background(launcherContentColor.copy(alpha = 0.14f)),
                         contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = Icons.Rounded.Home,
                             contentDescription = null,
-                            tint = if (state.isDefaultLauncher) extra.actionMintIcon else MaterialTheme.colorScheme.onPrimaryContainer,
+                            tint = launcherContentColor,
                             modifier = Modifier.size(21.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(14.dp))
                     Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = if (state.isDefaultLauncher) "Default Launcher" else "Set as Default Launcher",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = if (state.isDefaultLauncher) extra.actionMintIcon else MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                        Text(
-                            text = if (state.isDefaultLauncher) "Daylight is active" else "Tap for one-tap switch",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
-                            color = (if (state.isDefaultLauncher) extra.actionMintIcon else MaterialTheme.colorScheme.onPrimaryContainer).copy(alpha = 0.78f)
+                        androidx.compose.animation.AnimatedContent(
+                            targetState = state.isDefaultLauncher,
+                            label = "launcherTitle"
+                        ) { isDef ->
+                            Column {
+                                Text(
+                                    text = if (isDef) "Default Launcher" else "Set as Default Launcher",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = launcherContentColor
+                                )
+                                Text(
+                                    text = if (isDef) "Daylight is active" else "Tap for one-tap switch",
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                    color = launcherContentColor.copy(alpha = 0.78f)
+                                )
+                            }
+                        }
+                    }
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = state.isDefaultLauncher,
+                        label = "launcherTrail"
+                    ) { isDef ->
+                        Icon(
+                            imageVector = if (isDef) Icons.Rounded.Check else Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = launcherContentColor
                         )
                     }
-                    Icon(
-                        imageVector = if (state.isDefaultLauncher) Icons.Rounded.Check else Icons.Rounded.ChevronRight,
-                        contentDescription = null,
-                        tint = if (state.isDefaultLauncher) extra.actionMintIcon else MaterialTheme.colorScheme.onPrimaryContainer
-                    )
                 }
             }
 
@@ -184,7 +207,7 @@ fun SettingsScreen(
                     iconBg = extra.actionRoseBg,
                     iconFg = extra.actionRoseIcon,
                     title = SettingsCategory.APPEARANCE.title,
-                    summary = "${state.themePalette.displayName} • ${state.themeMode.displayName} • ${state.wallpaperMode.displayName}",
+                    summary = "${state.themePalette.displayName} • ${state.themeMode.displayName} • $activePackName",
                     cardBg = cardBg,
                     shape = m3SettingsHubShape(0, 6),
                     onClick = { onOpenCategory(SettingsCategory.APPEARANCE) }
@@ -204,7 +227,7 @@ fun SettingsScreen(
                     iconBg = extra.actionMintBg,
                     iconFg = extra.actionMintIcon,
                     title = SettingsCategory.ICONS.title,
-                    summary = "$activePackName • ${state.appIconShape.displayName} • ${state.drawerIconSizeDp}dp",
+                    summary = "${state.appIconShape.displayName} • ${state.drawerIconSizeDp}dp • ${if (state.showDrawerLabels) "Labels on" else "Labels off"}",
                     cardBg = cardBg,
                     shape = m3SettingsHubShape(2, 6),
                     onClick = { onOpenCategory(SettingsCategory.ICONS) }
@@ -247,10 +270,14 @@ fun SettingsScreen(
 
             Spacer(modifier = Modifier.height(22.dp))
 
+            val versionBase = MaterialTheme.colorScheme.onBackground
+            val versionHasWall = com.daylight.hub.ui.theme.LocalHasWallpaper.current
             Text(
                 text = appVersionLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.5f),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    shadow = com.daylight.hub.ui.theme.wallpaperTextShadow(versionBase)
+                ),
+                color = versionBase.copy(alpha = if (versionHasWall) 0.80f else 0.5f),
                 modifier = Modifier.align(Alignment.CenterHorizontally)
             )
         }
@@ -269,6 +296,7 @@ private fun SettingsCategoryCard(
     onClick: () -> Unit
 ) {
     val motion = LocalMotionConfig.current
+    val haptics = com.daylight.hub.ui.components.rememberExpressiveHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
@@ -292,7 +320,10 @@ private fun SettingsCategoryCard(
             .clickable(
                 interactionSource = interactionSource,
                 indication = ripple(bounded = true),
-                onClick = onClick
+                onClick = {
+                    haptics.tick()
+                    onClick()
+                }
             )
     ) {
         Row(

@@ -12,8 +12,8 @@ android {
         applicationId = "com.daylight.hub"
         minSdk = 26
         targetSdk = 35
-        versionCode = 28
-        versionName = "9.6.10"
+        versionCode = 33
+        versionName = "9.6.15"
 
         vectorDrawables {
             useSupportLibrary = true

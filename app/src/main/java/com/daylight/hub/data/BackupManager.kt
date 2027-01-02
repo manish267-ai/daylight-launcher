@@ -44,6 +44,9 @@ object BackupManager {
     private fun customIconDir(context: Context): File =
         File(context.cacheDir, "icon_cache/__CUSTOM__")
 
+    private fun persistentCustomIconDir(context: Context): File =
+        File(context.filesDir, "custom_icons").apply { mkdirs() }
+
     fun exportBackup(
         context: Context,
         state: DaylightState,
@@ -61,6 +64,7 @@ object BackupManager {
             put("themePalette", state.themePalette.name)
             put("themeMode", state.themeMode.name)
             put("wallpaperMode", state.wallpaperMode.name)
+            put("wallpaperEffect", state.wallpaperEffect.name)
             put("wallpaperScrimAlpha", state.wallpaperScrimAlpha.toDouble())
             put("appIconShape", state.appIconShape.name)
             put("selectedIconPackPackage", state.selectedIconPackPackage ?: "")
@@ -105,13 +109,15 @@ object BackupManager {
 
         val customIconsObj = JSONObject()
         val customIconImagesObj = JSONObject()
-        val overrideDir = customIconDir(context)
+        val persistentDir = persistentCustomIconDir(context)
+        val legacyCacheDir = customIconDir(context)
         state.customAppIcons.forEach { (pkg, spec) ->
             if (pkg.isNotBlank() && spec.isNotBlank()) {
                 customIconsObj.put(pkg, spec)
                 if (SAFE_PACKAGE_REGEX.matches(pkg)) {
-                    val file = File(overrideDir, "$pkg.png")
-                    if (file.exists() && file.length() in 1..MAX_ICON_BYTES) {
+                    val file = File(persistentDir, "$pkg.png").takeIf { it.exists() && it.length() in 1..MAX_ICON_BYTES }
+                        ?: File(legacyCacheDir, "$pkg.png").takeIf { it.exists() && it.length() in 1..MAX_ICON_BYTES }
+                    if (file != null) {
                         val bytes = runCatching { file.readBytes() }.getOrNull()
                         if (bytes != null && bytes.isNotEmpty()) {
                             customIconImagesObj.put(pkg, Base64.encodeToString(bytes, Base64.NO_WRAP))
@@ -211,12 +217,19 @@ object BackupManager {
             }
             repository.saveWallpaperMode(safeWallpaperMode)
 
+            runCatching { WallpaperEffect.valueOf(settings.optString("wallpaperEffect")) }
+                .getOrNull()?.let { repository.saveWallpaperEffect(it) }
+
             if (settings.has("wallpaperScrimAlpha")) {
-                repository.saveWallpaperScrim(settings.optDouble("wallpaperScrimAlpha", 0.25).toFloat())
+                val scrim = settings.optDouble("wallpaperScrimAlpha", 0.25).toFloat()
+                    .takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.25f
+                repository.saveWallpaperScrim(scrim)
             }
             runCatching { AppIconShape.valueOf(settings.optString("appIconShape")) }
                 .getOrNull()?.let { repository.saveIconShape(it) }
-            repository.saveIconPack(settings.optString("selectedIconPackPackage", "").ifBlank { null })
+            if (settings.has("selectedIconPackPackage")) {
+                repository.saveIconPack(settings.optString("selectedIconPackPackage", "").ifBlank { null })
+            }
             if (settings.has("matchIconPackToTheme")) {
                 repository.saveMatchIconPackToTheme(settings.optBoolean("matchIconPackToTheme", false))
             }
@@ -318,7 +331,7 @@ object BackupManager {
         }?.ifEmpty { defaultShortcuts() } ?: defaultShortcuts()
         repository.saveShortcuts(restoredShortcuts)
 
-        // 3. Manually set app icons (+ embedded PNG images so they work even without re-selecting)
+        // 3. Manually set app icons (+ embedded PNG images validated before replacing disk files)
         val customIconsMap = buildMap {
             val obj = root.optJSONObject("customAppIcons")
             if (obj != null) {
@@ -326,30 +339,42 @@ object BackupManager {
                 while (keys.hasNext()) {
                     val pkg = keys.next()
                     val spec = obj.optString(pkg)
-                    if (pkg.isNotBlank() && spec.isNotBlank()) put(pkg, spec)
+                    if (pkg.isNotBlank() && spec.isNotBlank() && SAFE_PACKAGE_REGEX.matches(pkg)) {
+                        put(pkg, spec)
+                    }
                 }
             }
         }
-        val overrideDir = customIconDir(context).apply {
-            runCatching { deleteRecursively() }
-            mkdirs()
-        }
+        val validatedIconBytes = HashMap<String, ByteArray>()
         val iconImagesObj = root.optJSONObject("customAppIconImages")
         customIconsMap.keys.forEach { pkg ->
-            if (!SAFE_PACKAGE_REGEX.matches(pkg)) return@forEach
             val encoded = iconImagesObj?.optString(pkg).orEmpty()
             if (encoded.isNotBlank()) {
                 val bytes = runCatching { Base64.decode(encoded, Base64.DEFAULT) }.getOrNull()
                 if (bytes != null && bytes.size in 1..MAX_ICON_BYTES) {
                     val validBmp = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
                     if (validBmp != null) {
-                        runCatching { File(overrideDir, "$pkg.png").writeBytes(bytes) }
+                        validatedIconBytes[pkg] = bytes
+                        validBmp.recycle()
                     }
                 }
             }
         }
+        val persistentDir = persistentCustomIconDir(context).apply {
+            runCatching { deleteRecursively() }
+            mkdirs()
+        }
+        val overrideDir = customIconDir(context).apply {
+            runCatching { deleteRecursively() }
+            mkdirs()
+        }
+        validatedIconBytes.forEach { (pkg, bytes) ->
+            runCatching { File(persistentDir, "$pkg.png").writeBytes(bytes) }
+            runCatching { File(overrideDir, "$pkg.png").writeBytes(bytes) }
+        }
+        DeviceHelper.clearCustomIconCacheDirs(context)
         repository.saveCustomAppIcons(customIconsMap)
-        // Clear only in-memory icon cache so restored custom PNGs on disk load immediately.
+        // Clear only in-memory icon cache (and tinted __CUSTOM__* dirs above) so restored icons load cleanly.
         DeviceHelper.clearIconCache(null)
 
         // 4. Widgets (reuse still-bound widget IDs on same install; auto-rebind when OS allows)

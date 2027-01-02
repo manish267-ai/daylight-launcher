@@ -26,10 +26,7 @@ import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.Process
-import android.os.SystemClock
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.provider.MediaStore
@@ -37,6 +34,7 @@ import android.provider.Settings
 import android.speech.RecognizerIntent
 import android.util.DisplayMetrics
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -59,7 +57,10 @@ data class AppShortcutsResult(
 object DeviceHelper {
 
     private val iconCache = ConcurrentHashMap<String, ImageBitmap>()
+    private val cacheLock = Any()
+    @Volatile
     private var lastCachePackKey: String = "__NONE__"
+    private val SAFE_PACKAGE_REGEX = Regex("^[a-zA-Z0-9._]+$")
 
     @Volatile
     private var torchEnabledState = false
@@ -69,10 +70,22 @@ object DeviceHelper {
     }
 
     fun clearIconCache(context: Context? = null) {
-        iconCache.clear()
-        lastCachePackKey = "__NONE__"
+        synchronized(cacheLock) {
+            iconCache.clear()
+            lastCachePackKey = "__NONE__"
+        }
         if (context != null) {
             runCatching { File(context.cacheDir, "icon_cache").deleteRecursively() }
+        }
+    }
+
+    fun clearCustomIconCacheDirs(context: Context) {
+        runCatching {
+            File(context.cacheDir, "icon_cache").listFiles()?.forEach { dir ->
+                if (dir.isDirectory && dir.name.startsWith("__CUSTOM__")) {
+                    dir.deleteRecursively()
+                }
+            }
         }
     }
 
@@ -84,27 +97,47 @@ object DeviceHelper {
     private fun customOverrideDir(context: Context, tintKey: String = "ORIG"): File =
         File(context.cacheDir, "icon_cache/__CUSTOM__${if (tintKey == "ORIG") "" else "_$tintKey"}").apply { mkdirs() }
 
+    private fun persistentCustomIconDir(context: Context): File =
+        File(context.filesDir, "custom_icons").apply { mkdirs() }
+
     private fun readIconFromDisk(dir: File, pkg: String): ImageBitmap? {
+        if (!SAFE_PACKAGE_REGEX.matches(pkg)) return null
         val f = File(dir, "$pkg.png")
         if (!f.exists() || f.length() == 0L) return null
         return runCatching { BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() }.getOrNull()
     }
 
     private fun writeIconToDisk(dir: File, pkg: String, bmp: Bitmap) {
+        if (!SAFE_PACKAGE_REGEX.matches(pkg)) return
         runCatching {
-            FileOutputStream(File(dir, "$pkg.png")).use { out ->
+            val target = File(dir, "$pkg.png")
+            val tmp = File(dir, "$pkg.png.tmp")
+            FileOutputStream(tmp).use { out ->
                 bmp.compress(Bitmap.CompressFormat.PNG, 90, out)
+            }
+            if (!tmp.renameTo(target)) {
+                target.delete()
+                tmp.renameTo(target)
             }
         }
     }
 
-    private fun cacheKeyFor(pkg: String, customSpec: String?, tintKey: String = "ORIG"): String =
-        if (!customSpec.isNullOrBlank()) "$pkg|$customSpec|$tintKey" else "$pkg|$tintKey"
+    private fun cacheKeyFor(pkg: String, customSpec: String?, tintKey: String = "ORIG", packKey: String = "__SYSTEM__"): String =
+        if (!customSpec.isNullOrBlank()) "$pkg|$customSpec|$tintKey" else "$packKey|$pkg|$tintKey"
 
     private fun packKeyFor(iconPackPackage: String?, iconTint: IconTintColors?): String {
         if (iconPackPackage.isNullOrBlank()) return "__SYSTEM__"
         val suffix = iconTint?.cacheKey ?: "ORIG_v2"
         return "$iconPackPackage|$suffix"
+    }
+
+    private fun ensureCacheMatchesPackKey(memCacheKey: String) {
+        synchronized(cacheLock) {
+            if (memCacheKey != lastCachePackKey) {
+                iconCache.clear()
+                lastCachePackKey = memCacheKey
+            }
+        }
     }
 
     // Synchronous Frame-0 preload for Home shortcut icons (<2ms from fast local flash!)
@@ -118,8 +151,10 @@ object DeviceHelper {
         if (priorityPackages.isEmpty()) return emptyMap()
         val tintKey = iconTint?.cacheKey ?: "ORIG"
         val packKey = packKeyFor(iconPackPackage, iconTint)
+        ensureCacheMatchesPackKey("$packKey|$tintKey")
         val dir = diskCacheDir(context, packKey)
         val customDir = customOverrideDir(context, tintKey)
+        val persistentCustomDir = persistentCustomIconDir(context)
         val pm = context.packageManager
         val result = HashMap<String, ImageBitmap>(priorityPackages.size)
 
@@ -128,7 +163,7 @@ object DeviceHelper {
 
         for (pkg in priorityPackages) {
             val customSpec = customAppIcons[pkg]
-            val key = cacheKeyFor(pkg, customSpec, tintKey)
+            val key = cacheKeyFor(pkg, customSpec, tintKey, packKey)
             val mem = iconCache[key]
             if (mem != null) {
                 result[pkg] = mem
@@ -136,6 +171,7 @@ object DeviceHelper {
             }
             val fromDisk = if (!customSpec.isNullOrBlank()) {
                 readIconFromDisk(customDir, pkg)
+                    ?: if (iconTint == null) readIconFromDisk(persistentCustomDir, pkg) else null
             } else {
                 readIconFromDisk(dir, pkg)
             }
@@ -194,11 +230,16 @@ object DeviceHelper {
         componentName: String? = null,
         iconTint: IconTintColors? = null
     ): ImageBitmap? {
+        if (!SAFE_PACKAGE_REGEX.matches(appPackage)) return null
         val tintKey = iconTint?.cacheKey ?: "ORIG"
+        val packKey = packKeyFor(iconPackPackage, iconTint)
         val customDir = customOverrideDir(context, tintKey)
-        // Clear old entries for this package across all tint variants
-        iconCache.keys.filter { it == appPackage || it.startsWith("$appPackage|") }.forEach { iconCache.remove(it) }
+        val persistentCustomDir = persistentCustomIconDir(context)
+        // Clear old entries for this package across all tint/pack variants
+        iconCache.keys.filter { it == appPackage || it.startsWith("$appPackage|") || it.contains("|$appPackage|") }
+            .forEach { iconCache.remove(it) }
         runCatching {
+            File(persistentCustomDir, "$appPackage.png").delete()
             File(context.cacheDir, "icon_cache").listFiles()?.forEach { dir ->
                 if (dir.isDirectory && dir.name.startsWith("__CUSTOM__")) {
                     File(dir, "$appPackage.png").delete()
@@ -214,19 +255,32 @@ object DeviceHelper {
                     ?.component?.flattenToString().orEmpty()
                 val bmp = loadedPack?.loadIconBitmapFor(resolvedCmp, appPackage, native, tint = iconTint)
                     ?: renderDrawableToBitmap(native, 128)
-                val packKey = packKeyFor(iconPackPackage, iconTint)
-                writeIconToDisk(diskCacheDir(context, packKey), appPackage, bmp)
+                val shouldCache = iconPackPackage.isNullOrBlank() || loadedPack != null
+                if (shouldCache) {
+                    writeIconToDisk(diskCacheDir(context, packKey), appPackage, bmp)
+                }
                 val img = bmp.asImageBitmap()
-                iconCache[cacheKeyFor(appPackage, null, tintKey)] = img
+                if (shouldCache) {
+                    iconCache[cacheKeyFor(appPackage, null, tintKey, packKey)] = img
+                }
                 img
             }.getOrNull()
         }
         val parts = customSpec.split("|", limit = 2)
         if (parts.size != 2) return null
-        val bmp = IconPackManager.loadSingleDrawableBitmap(context, parts[0], parts[1], 128, tint = iconTint) ?: return null
+        // Save untinted copy persistently so Backup/Restore works even with theme-matching ON or after cache clear.
+        val rawUntinted = IconPackManager.loadSingleDrawableBitmap(context, parts[0], parts[1], 128, tint = null)
+        if (rawUntinted != null) {
+            writeIconToDisk(persistentCustomDir, appPackage, rawUntinted)
+        }
+        val bmp = if (iconTint == null) {
+            rawUntinted ?: return null
+        } else {
+            IconPackManager.loadSingleDrawableBitmap(context, parts[0], parts[1], 128, tint = iconTint) ?: return null
+        }
         writeIconToDisk(customDir, appPackage, bmp)
         val img = bmp.asImageBitmap()
-        iconCache[cacheKeyFor(appPackage, customSpec, tintKey)] = img
+        iconCache[cacheKeyFor(appPackage, customSpec, tintKey, packKey)] = img
         return img
     }
 
@@ -240,11 +294,7 @@ object DeviceHelper {
     ) = withContext(Dispatchers.IO) {
         val tintKey = iconTint?.cacheKey ?: "ORIG"
         val packKey = packKeyFor(iconPackPackage, iconTint)
-        val memCacheKey = "$packKey|$tintKey"
-        if (memCacheKey != lastCachePackKey) {
-            iconCache.clear()
-            lastCachePackKey = memCacheKey
-        }
+        ensureCacheMatchesPackKey("$packKey|$tintKey")
 
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).apply { addCategory(Intent.CATEGORY_LAUNCHER) }
@@ -261,6 +311,7 @@ object DeviceHelper {
 
         val dir = diskCacheDir(context, packKey)
         val customDir = customOverrideDir(context, tintKey)
+        val persistentCustomDir = persistentCustomIconDir(context)
         val apps = uniqueInfos.map { info ->
             val pkg = info.activityInfo.packageName
             val customSpec = customAppIcons[pkg]
@@ -268,7 +319,7 @@ object DeviceHelper {
                 label = info.loadLabel(pm).toString(),
                 packageName = pkg,
                 componentName = "$pkg/${info.activityInfo.name}",
-                iconBitmap = iconCache[cacheKeyFor(pkg, customSpec, tintKey)]
+                iconBitmap = iconCache[cacheKeyFor(pkg, customSpec, tintKey, packKey)]
             )
         }.sortedBy { it.label.lowercase() }.toMutableList()
 
@@ -289,6 +340,7 @@ object DeviceHelper {
                     val customSpec = customAppIcons[app.packageName]
                     val bmp = if (!customSpec.isNullOrBlank()) {
                         readIconFromDisk(customDir, app.packageName)
+                            ?: if (iconTint == null) readIconFromDisk(persistentCustomDir, app.packageName) else null
                     } else {
                         readIconFromDisk(dir, app.packageName)
                     }
@@ -299,7 +351,7 @@ object DeviceHelper {
             for ((app, bmp) in diskResults) {
                 if (bmp != null) {
                     val customSpec = customAppIcons[app.packageName]
-                    iconCache[cacheKeyFor(app.packageName, customSpec, tintKey)] = bmp
+                    iconCache[cacheKeyFor(app.packageName, customSpec, tintKey, packKey)] = bmp
                     indexByPkg[app.packageName]?.let { idx ->
                         apps[idx] = app.copy(iconBitmap = bmp)
                         updatedCount++
@@ -344,7 +396,7 @@ object DeviceHelper {
                         }.getOrNull()
                         val outBmp = imgBmp?.first
                         if (outBmp != null && imgBmp.second) {
-                            iconCache[cacheKeyFor(app.packageName, customSpec, tintKey)] = outBmp
+                            iconCache[cacheKeyFor(app.packageName, customSpec, tintKey, packKey)] = outBmp
                         }
                         app to outBmp
                     }
@@ -428,53 +480,13 @@ object DeviceHelper {
         drawableToImageBitmap(d, 144)
     }.getOrNull()
 
-    private val SILENT_MANAGED_STREAMS = intArrayOf(
-        AudioManager.STREAM_MUSIC,
-        AudioManager.STREAM_ALARM,
-        AudioManager.STREAM_SYSTEM,
-        AudioManager.STREAM_DTMF,
-        AudioManager.STREAM_NOTIFICATION,
-        AudioManager.STREAM_RING
-    )
-
-    private val silentRestoreHandler = Handler(Looper.getMainLooper())
-    private var pendingDndRestoreRunnable: Runnable? = null
-    private var pendingZeroRunnable: Runnable? = null
-    @Volatile private var silentTransitionUntilMs: Long = 0L
-
-    private fun cancelPendingDndRestore() {
-        pendingZeroRunnable?.let { silentRestoreHandler.removeCallbacks(it) }
-        pendingZeroRunnable = null
-        pendingDndRestoreRunnable?.let { silentRestoreHandler.removeCallbacks(it) }
-        pendingDndRestoreRunnable = null
-        silentTransitionUntilMs = 0L
-    }
-
-    private fun captureAllStreamVolumes(am: AudioManager): Map<Int, Int> = buildMap {
-        SILENT_MANAGED_STREAMS.forEach { stream ->
-            runCatching { put(stream, am.getStreamVolume(stream).coerceAtLeast(0)) }
-        }
-    }
-
-    private fun zeroAllStreams(am: AudioManager) {
-        SILENT_MANAGED_STREAMS.forEach { stream ->
-            runCatching { am.setStreamVolume(stream, 0, 0) }
-            val remaining = runCatching { am.getStreamVolume(stream) }.getOrDefault(0)
-            if (remaining > 0) {
-                runCatching { am.adjustStreamVolume(stream, AudioManager.ADJUST_MUTE, 0) }
-            }
-        }
-    }
-
-    // 3-Mode Sound Cycle: Ring -> Vibrate -> Silent -> Ring
-    // Silent mode switches to Normal first (turning off Vibrate cleanly), waits briefly
-    // for AudioService to settle, then lowers every audio stream to 0% without triggering DND.
+    // 3-Mode Sound Cycle: Ring -> Vibrate -> Silent (DND) -> Ring
     fun cycleSoundMode(context: Context, currentMode: SoundMode, repo: PreferencesRepository): Pair<SoundMode, String> {
         val am = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
             ?: return currentMode to "Audio unavailable"
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
 
-        val actualCurrent = readSoundMode(am, repo)
+        val actualCurrent = readSoundMode(am)
         val next = when (actualCurrent) {
             SoundMode.RING -> SoundMode.VIBRATE
             SoundMode.VIBRATE -> SoundMode.SILENT
@@ -484,14 +496,10 @@ object DeviceHelper {
         return runCatching {
             when (next) {
                 SoundMode.VIBRATE -> {
-                    cancelPendingDndRestore()
-                    val snapshot = captureAllStreamVolumes(am)
-                    repo.saveNormalVolumes(snapshot)
-                    val currentVol = snapshot[AudioManager.STREAM_RING] ?: 0
+                    val currentVol = am.getStreamVolume(AudioManager.STREAM_RING)
                     if (currentVol > 0) repo.saveRingVolume(currentVol)
-                    repo.setSilentModeActive(false)
                     am.ringerMode = AudioManager.RINGER_MODE_VIBRATE
-                    val verified = readSoundMode(am, repo)
+                    val verified = readSoundMode(am)
                     verified to if (verified == SoundMode.VIBRATE) "Sound: Vibrate" else "Sound: ${verified.label}"
                 }
                 SoundMode.SILENT -> {
@@ -500,120 +508,40 @@ object DeviceHelper {
                         tryStart(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
                         return actualCurrent to "Grant Do Not Disturb access for Silent mode"
                     }
-                    cancelPendingDndRestore()
-
-                    // Keep the Normal-mode snapshot captured before Vibrate; only capture here
-                    // if the user entered Vibrate externally without passing through Daylight.
-                    if (repo.loadNormalVolumes().isEmpty()) {
-                        val snapshot = captureAllStreamVolumes(am).toMutableMap()
-                        val ringVol = snapshot[AudioManager.STREAM_RING] ?: 0
-                        if (ringVol > 0) {
-                            repo.saveRingVolume(ringVol)
-                        } else {
-                            val maxRing = runCatching { am.getStreamMaxVolume(AudioManager.STREAM_RING) }.getOrDefault(1).coerceAtLeast(1)
-                            snapshot[AudioManager.STREAM_RING] = repo.getSavedRingVolume((maxRing * 2) / 3).coerceIn(1, maxRing)
-                        }
-                        repo.saveNormalVolumes(snapshot)
-                    }
-
-                    val prevFilter = nm?.currentInterruptionFilter
-                    repo.setSilentModeActive(true)
-                    // Hold Silent state briefly so the intermediate Normal step doesn't flip our mode back to Ring
-                    silentTransitionUntilMs = SystemClock.elapsedRealtime() + 850L
-
-                    // Step 1: Go to Normal mode FIRST to turn off Vibrate cleanly
-                    runCatching { am.ringerMode = AudioManager.RINGER_MODE_NORMAL }
-
-                    // Step 2: After AudioService finishes leaving Vibrate, lower every volume stream to 0%
-                    val zeroRunnable = Runnable {
-                        pendingZeroRunnable = null
-                        if (!repo.isSilentModeActive()) return@Runnable
-                        if (am.ringerMode == AudioManager.RINGER_MODE_VIBRATE) {
-                            runCatching { am.ringerMode = AudioManager.RINGER_MODE_NORMAL }
-                        }
-                        zeroAllStreams(am)
-
-                        if (prevFilter == NotificationManager.INTERRUPTION_FILTER_ALL) {
-                            if (nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL) {
-                                runCatching {
-                                    nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
-                                }
-                                zeroAllStreams(am)
-                            }
-                            val checkRunnable = Runnable {
-                                pendingDndRestoreRunnable = null
-                                if (!repo.isSilentModeActive()) return@Runnable
-                                if (nm.isNotificationPolicyAccessGranted &&
-                                    nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
-                                ) {
-                                    runCatching {
-                                        nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL)
-                                    }
-                                    zeroAllStreams(am)
-                                }
-                            }
-                            pendingDndRestoreRunnable = checkRunnable
-                            silentRestoreHandler.postDelayed(checkRunnable, 180L)
-                        }
-                    }
-                    pendingZeroRunnable = zeroRunnable
-                    silentRestoreHandler.postDelayed(zeroRunnable, 180L)
-
-                    SoundMode.SILENT to "Sound: Silent (all muted)"
+                    val currentVol = am.getStreamVolume(AudioManager.STREAM_RING)
+                    if (currentVol > 0) repo.saveRingVolume(currentVol)
+                    am.ringerMode = AudioManager.RINGER_MODE_SILENT
+                    val verified = readSoundMode(am)
+                    verified to if (verified == SoundMode.SILENT) "Sound: Silent" else "Sound: ${verified.label}"
                 }
                 SoundMode.RING -> {
-                    cancelPendingDndRestore()
                     val hasPolicyAccess = nm?.isNotificationPolicyAccessGranted == true
                     if (am.ringerMode == AudioManager.RINGER_MODE_SILENT && !hasPolicyAccess) {
                         tryStart(context, Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
                         return actualCurrent to "Grant access to exit Silent mode"
                     }
-                    val savedVolumes = repo.loadNormalVolumes()
-                    repo.setSilentModeActive(false)
-                    am.ringerMode = AudioManager.RINGER_MODE_NORMAL
-
-                    SILENT_MANAGED_STREAMS.forEach { stream ->
-                        runCatching { am.adjustStreamVolume(stream, AudioManager.ADJUST_UNMUTE, 0) }
-                        val maxVol = runCatching { am.getStreamMaxVolume(stream) }.getOrDefault(0).coerceAtLeast(1)
-                        val target = when {
-                            savedVolumes.containsKey(stream) -> {
-                                val v = savedVolumes.getValue(stream)
-                                if (stream == AudioManager.STREAM_RING) v.coerceIn(1, maxVol)
-                                else v.coerceIn(0, maxVol)
-                            }
-                            stream == AudioManager.STREAM_RING -> repo.getSavedRingVolume((maxVol * 2) / 3).coerceIn(1, maxVol)
-                            else -> null
-                        }
-                        if (target != null) {
-                            runCatching { am.setStreamVolume(stream, target, 0) }
-                        }
+                    if (hasPolicyAccess && nm != null &&
+                        nm.currentInterruptionFilter != NotificationManager.INTERRUPTION_FILTER_ALL
+                    ) {
+                        runCatching { nm.setInterruptionFilter(NotificationManager.INTERRUPTION_FILTER_ALL) }
                     }
-                    repo.clearSavedVolumes()
-
-                    val verified = readSoundMode(am, repo)
-                    verified to if (verified == SoundMode.RING) "Sound: Ring (volumes restored)" else "Sound: ${verified.label}"
+                    am.ringerMode = AudioManager.RINGER_MODE_NORMAL
+                    runCatching { am.adjustStreamVolume(AudioManager.STREAM_RING, AudioManager.ADJUST_UNMUTE, 0) }
+                    runCatching { am.adjustStreamVolume(AudioManager.STREAM_NOTIFICATION, AudioManager.ADJUST_UNMUTE, 0) }
+                    val maxRing = am.getStreamMaxVolume(AudioManager.STREAM_RING).coerceAtLeast(1)
+                    val restoreVol = repo.getSavedRingVolume((maxRing * 2) / 3).coerceIn(1, maxRing)
+                    runCatching { am.setStreamVolume(AudioManager.STREAM_RING, restoreVol, 0) }
+                    val verified = readSoundMode(am)
+                    verified to if (verified == SoundMode.RING) "Sound: Ring" else "Sound: ${verified.label}"
                 }
             }
         }.getOrElse {
-            readSoundMode(am, repo) to "Unable to switch sound mode"
+            readSoundMode(am) to "Unable to switch sound mode"
         }
     }
 
-    private fun readSoundMode(am: AudioManager?, repo: PreferencesRepository? = null): SoundMode {
+    private fun readSoundMode(am: AudioManager?): SoundMode {
         if (am == null) return SoundMode.RING
-        if (repo?.isSilentModeActive() == true) {
-            if (SystemClock.elapsedRealtime() < silentTransitionUntilMs) {
-                return SoundMode.SILENT
-            }
-            val ringVol = runCatching { am.getStreamVolume(AudioManager.STREAM_RING) }.getOrDefault(0)
-            if (am.ringerMode == AudioManager.RINGER_MODE_NORMAL && ringVol > 0) {
-                // User turned sound back up externally — exit our Silent tracking cleanly
-                repo.setSilentModeActive(false)
-                repo.clearSavedVolumes()
-                return SoundMode.RING
-            }
-            return SoundMode.SILENT
-        }
         return when (am.ringerMode) {
             AudioManager.RINGER_MODE_VIBRATE -> SoundMode.VIBRATE
             AudioManager.RINGER_MODE_SILENT -> SoundMode.SILENT
@@ -794,7 +722,7 @@ object DeviceHelper {
                 runCatching { pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
             }
             val appIcon = appIconCache.getOrPut(pkg) {
-                iconCache[pkg] ?: runCatching { drawableToImageBitmap(pm.getApplicationIcon(pkg), 84) }.getOrNull()
+                runCatching { drawableToImageBitmap(pm.getApplicationIcon(pkg), 84) }.getOrNull()
             }
             val widgetLabel = runCatching { info.loadLabel(pm) }.getOrDefault(appLabel)
             val previewBmp = runCatching {
@@ -828,7 +756,7 @@ object DeviceHelper {
         if (providers.isEmpty()) return emptyList()
         val appLabel = runCatching { pm.getApplicationLabel(pm.getApplicationInfo(packageName, 0)).toString() }
             .getOrDefault(packageName)
-        val appIcon = iconCache[packageName] ?: runCatching {
+        val appIcon = runCatching {
             drawableToImageBitmap(pm.getApplicationIcon(packageName), 84)
         }.getOrNull()
         return providers.map { info ->
@@ -910,8 +838,21 @@ object DeviceHelper {
     }
 
     fun copyCustomWallpaper(context: Context, uri: Uri, destFile: File): ImageBitmap? = runCatching {
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            FileOutputStream(destFile).use { output -> input.copyTo(output) }
+        val stream = context.contentResolver.openInputStream(uri) ?: return null
+        val tmp = File(destFile.parentFile, "${destFile.name}.tmp")
+        stream.use { input ->
+            FileOutputStream(tmp).use { output -> input.copyTo(output) }
+        }
+        if (tmp.length() <= 0L) {
+            tmp.delete()
+            return null
+        }
+        if (!tmp.renameTo(destFile)) {
+            destFile.delete()
+            if (!tmp.renameTo(destFile)) {
+                tmp.delete()
+                return null
+            }
         }
         loadBitmapFromFile(destFile)
     }.getOrNull()
@@ -926,6 +867,69 @@ object DeviceHelper {
             BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
         }.getOrNull()
     }
+
+    /** Fast downscaled 2-pass box blur for custom wallpapers on Android 8–11 (API < 31). */
+    fun blurBitmapFast(source: ImageBitmap, radius: Int): ImageBitmap = runCatching {
+        val r = radius.coerceIn(1, 12)
+        val raw = source.asAndroidBitmap()
+        val software = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && raw.config == Bitmap.Config.HARDWARE) {
+            raw.copy(Bitmap.Config.ARGB_8888, false)
+        } else raw
+        val maxSide = 180
+        val aspect = if (software.height > 0) software.width.toFloat() / software.height.toFloat() else 1f
+        val w = if (software.width >= software.height) maxSide else (maxSide * aspect).toInt().coerceAtLeast(24)
+        val h = if (software.height > software.width) maxSide else (maxSide / aspect).toInt().coerceAtLeast(24)
+        val scaled = Bitmap.createScaledBitmap(software, w, h, true)
+        val mutable = if (scaled.isMutable) scaled else scaled.copy(Bitmap.Config.ARGB_8888, true)
+        if (software !== raw) software.recycle()
+        if (mutable !== scaled) scaled.recycle()
+
+        val pix = IntArray(w * h)
+        val tmp = IntArray(w * h)
+        mutable.getPixels(pix, 0, w, 0, 0, w, h)
+        val div = r * 2 + 1
+        repeat(2) {
+            // Horizontal pass
+            for (y in 0 until h) {
+                val rowOff = y * w
+                var rSum = 0; var gSum = 0; var bSum = 0
+                for (dx in -r..r) {
+                    val p = pix[rowOff + dx.coerceIn(0, w - 1)]
+                    rSum += (p shr 16) and 0xFF
+                    gSum += (p shr 8) and 0xFF
+                    bSum += p and 0xFF
+                }
+                for (x in 0 until w) {
+                    tmp[rowOff + x] = (0xFF shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
+                    val addP = pix[rowOff + (x + r + 1).coerceIn(0, w - 1)]
+                    val remP = pix[rowOff + (x - r).coerceIn(0, w - 1)]
+                    rSum += ((addP shr 16) and 0xFF) - ((remP shr 16) and 0xFF)
+                    gSum += ((addP shr 8) and 0xFF) - ((remP shr 8) and 0xFF)
+                    bSum += (addP and 0xFF) - (remP and 0xFF)
+                }
+            }
+            // Vertical pass
+            for (x in 0 until w) {
+                var rSum = 0; var gSum = 0; var bSum = 0
+                for (dy in -r..r) {
+                    val p = tmp[dy.coerceIn(0, h - 1) * w + x]
+                    rSum += (p shr 16) and 0xFF
+                    gSum += (p shr 8) and 0xFF
+                    bSum += p and 0xFF
+                }
+                for (y in 0 until h) {
+                    pix[y * w + x] = (0xFF shl 24) or ((rSum / div) shl 16) or ((gSum / div) shl 8) or (bSum / div)
+                    val addP = tmp[(y + r + 1).coerceIn(0, h - 1) * w + x]
+                    val remP = tmp[(y - r).coerceIn(0, h - 1) * w + x]
+                    rSum += ((addP shr 16) and 0xFF) - ((remP shr 16) and 0xFF)
+                    gSum += ((addP shr 8) and 0xFF) - ((remP shr 8) and 0xFF)
+                    bSum += (addP and 0xFF) - (remP and 0xFF)
+                }
+            }
+        }
+        mutable.setPixels(pix, 0, w, 0, 0, w, h)
+        mutable.asImageBitmap()
+    }.getOrDefault(source)
 
     @SuppressLint("MissingPermission")
     fun readDeviceStatus(context: Context): DeviceStatusSnapshot {
@@ -954,12 +958,14 @@ object DeviceHelper {
         }.getOrDefault(false)
 
         val mobileDataOn = runCatching {
+            val cellularActive = activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
             val setting = Settings.Global.getInt(context.contentResolver, "mobile_data", -1)
             when {
                 airplaneOn -> false
+                cellularActive -> true
                 setting == 1 -> true
                 setting == 0 -> false
-                else -> activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
+                else -> false
             }
         }.getOrElse {
             !airplaneOn && activeCaps?.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) == true
@@ -974,8 +980,7 @@ object DeviceHelper {
         }.getOrDefault(false)
 
         val soundMode = readSoundMode(
-            context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager,
-            PreferencesRepository(context)
+            context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         )
 
         return DeviceStatusSnapshot(

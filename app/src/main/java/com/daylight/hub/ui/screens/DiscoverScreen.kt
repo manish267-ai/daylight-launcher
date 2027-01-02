@@ -2,10 +2,12 @@ package com.daylight.hub.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -47,6 +50,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -61,6 +65,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.ContentScale
@@ -110,6 +115,7 @@ fun DiscoverScreen(
     modifier: Modifier = Modifier
 ) {
     val extra = LocalDaylightColors.current
+    val motion = LocalMotionConfig.current
     val haptics = rememberExpressiveHaptics()
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -120,7 +126,8 @@ fun DiscoverScreen(
     // Search bar ONLY mounts an active TextField when the user explicitly taps it on Discover!
     // Guarantees zero auto-focus / zero auto-keyboard on launch or when swiping between tabs.
     var isSearchBarActive by remember { mutableStateOf(false) }
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQueryField by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue("")) }
+    val searchQuery = searchQueryField.text
     var webSuggestions by remember { mutableStateOf<List<String>>(emptyList()) }
 
     fun deactivateSearch(clearText: Boolean = true) {
@@ -128,7 +135,7 @@ fun DiscoverScreen(
         focusManager.clearFocus(force = true)
         isSearchBarActive = false
         if (clearText) {
-            searchQuery = ""
+            searchQueryField = androidx.compose.ui.text.input.TextFieldValue("")
             webSuggestions = emptyList()
         }
     }
@@ -187,7 +194,7 @@ fun DiscoverScreen(
     }
 
     val searchPlaceholder = "Search ${state.discoverSearchEngine.displayName}"
-    val searchBg = if (hasWallpaper) extra.searchBarBg.copy(alpha = 0.90f) else extra.searchBarBg
+    val searchBg = extra.searchBarBg.copy(alpha = 1f)
     // Fully opaque solid surface so saved websites underneath never show through
     val suggestionsCardBg = MaterialTheme.colorScheme.surfaceContainerHigh
 
@@ -204,14 +211,27 @@ fun DiscoverScreen(
     val cols = (if (state.discoverMatchHomeLayout) state.shortcutColumns else state.discoverColumns).coerceIn(3, 5)
     val layoutStyle = if (state.discoverMatchHomeLayout) state.shortcutLayoutStyle else state.discoverLayoutStyle
     val showLabels = if (state.discoverMatchHomeLayout) state.showShortcutLabels else state.showDiscoverLabels
-    val iconSize = when {
+    val targetIconSize = when {
         layoutStyle == ShortcutLayoutStyle.PILL -> 32.dp
         cols == 5 -> 52.dp
         cols == 4 -> 62.dp
         else -> 68.dp
     }
-    val rowGap = if (layoutStyle == ShortcutLayoutStyle.PILL) 10.dp else 20.dp
-    val colGap = if (layoutStyle == ShortcutLayoutStyle.PILL) 10.dp else 6.dp
+    val iconSize by androidx.compose.animation.core.animateDpAsState(
+        targetValue = targetIconSize,
+        animationSpec = CrispMotion.slideDpSpec(motion.responsiveMotion),
+        label = "discoverIconSize"
+    )
+    val rowGap by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (layoutStyle == ShortcutLayoutStyle.PILL) 10.dp else 20.dp,
+        animationSpec = CrispMotion.slideDpSpec(motion.responsiveMotion),
+        label = "discoverRowGap"
+    )
+    val colGap by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (layoutStyle == ShortcutLayoutStyle.PILL) 10.dp else 6.dp,
+        animationSpec = CrispMotion.slideDpSpec(motion.responsiveMotion),
+        label = "discoverColGap"
+    )
 
     val baseTileShape = when (layoutStyle) {
         ShortcutLayoutStyle.CIRCLE -> CircleShape
@@ -234,7 +254,7 @@ fun DiscoverScreen(
                 enabled = isSearchBarActive,
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = { deactivateSearch(clearText = false) }
+                onClick = { deactivateSearch(clearText = true) }
             )
             .statusBarsPadding()
             .padding(horizontal = 24.dp)
@@ -246,10 +266,14 @@ fun DiscoverScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
+            val discoverHeadingColor = MaterialTheme.colorScheme.onBackground
             Text(
                 text = "Discover",
-                style = MaterialTheme.typography.displayMedium.copy(fontSize = 32.sp),
-                color = MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.displayMedium.copy(
+                    fontSize = 32.sp,
+                    shadow = com.daylight.hub.ui.theme.wallpaperTextShadow(discoverHeadingColor, strong = true)
+                ),
+                color = discoverHeadingColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -284,113 +308,146 @@ fun DiscoverScreen(
         if (state.showDiscoverSearchBar) {
             Spacer(modifier = Modifier.height(26.dp))
 
-            Box(
+            val searchActive = isSearchBarActive && isPageActive
+            val pillInteraction = remember { MutableInteractionSource() }
+            val pillPressed by pillInteraction.collectIsPressedAsState()
+            val pillScale by animateFloatAsState(
+                targetValue = if (!searchActive && pillPressed) 0.975f else 1f,
+                animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                label = "discoverSearchPillScale"
+            )
+            // Single shared Surface + Row keeps the leading icon and text pinned in the exact same position
+            // when tapping to activate search — zero shift!
+            Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(56.dp)
-            ) {
-                if (!isSearchBarActive || !isPageActive) {
-                    // Idle pill — ZERO focusable TextField in composition, so keyboard can NEVER pop open automatically!
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clip(CircleShape)
-                            .clickable {
+                    .graphicsLayer {
+                        scaleX = pillScale
+                        scaleY = pillScale
+                    }
+                    .clip(CircleShape)
+                    .then(
+                        if (!searchActive) {
+                            Modifier.clickable(
+                                interactionSource = pillInteraction,
+                                indication = ripple(bounded = true)
+                            ) {
                                 if (isPageActive) {
                                     haptics.tick()
                                     isSearchBarActive = true
                                 }
-                            },
-                        shape = CircleShape,
-                        color = searchBg,
-                        contentColor = MaterialTheme.colorScheme.onSurface
+                            }
+                        } else Modifier
+                    ),
+                shape = CircleShape,
+                color = searchBg,
+                contentColor = MaterialTheme.colorScheme.onSurface
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 18.dp, end = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Search,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = if (searchActive) 4.dp else 12.dp),
+                        contentAlignment = Alignment.CenterStart
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(horizontal = 18.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
+                        val textStyle = MaterialTheme.typography.bodyLarge.copy(
+                            fontSize = 15.5.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        val placeholderColor = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                        if (!searchActive) {
                             Text(
-                                text = searchPlaceholder,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    }
-                } else {
-                    // Active inline search input — mounted ONLY after explicit tap on Discover!
-                    OutlinedTextField(
-                        value = searchQuery,
-                        onValueChange = { searchQuery = it },
-                        placeholder = {
-                            Text(
-                                text = searchPlaceholder,
+                                text = searchQuery.ifBlank { searchPlaceholder },
+                                style = textStyle,
+                                color = if (searchQuery.isNotBlank()) MaterialTheme.colorScheme.onSurface else placeholderColor,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        },
-                        trailingIcon = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                IconButton(
-                                    onClick = {
-                                        haptics.tick()
-                                        if (searchQuery.isNotEmpty()) {
-                                            searchQuery = ""
-                                            webSuggestions = emptyList()
-                                        } else {
-                                            deactivateSearch(clearText = true)
+                        } else {
+                            BasicTextField(
+                                value = searchQueryField,
+                                onValueChange = { searchQueryField = it },
+                                singleLine = true,
+                                textStyle = textStyle,
+                                cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Uri,
+                                    imeAction = ImeAction.Search
+                                ),
+                                keyboardActions = KeyboardActions(onSearch = { submitDirectSearch() }),
+                                decorationBox = { innerTextField ->
+                                    Box(contentAlignment = Alignment.CenterStart) {
+                                        if (searchQuery.isEmpty()) {
+                                            Text(
+                                                text = searchPlaceholder,
+                                                style = textStyle,
+                                                color = placeholderColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
+                                        innerTextField()
                                     }
-                                ) {
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .focusRequester(focusRequester)
+                            )
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = searchActive,
+                        enter = fadeIn(tween(130)) + androidx.compose.animation.expandHorizontally(),
+                        exit = fadeOut(tween(90)) + androidx.compose.animation.shrinkHorizontally()
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = {
+                                    haptics.tick()
+                                    if (searchQuery.isNotEmpty()) {
+                                        searchQueryField = androidx.compose.ui.text.input.TextFieldValue("")
+                                        webSuggestions = emptyList()
+                                    } else {
+                                        deactivateSearch(clearText = true)
+                                    }
+                                }
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = if (searchQuery.isNotEmpty()) "Clear" else "Close search",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                            AnimatedVisibility(
+                                visible = searchQuery.isNotBlank(),
+                                enter = fadeIn(tween(130)) + androidx.compose.animation.expandHorizontally(),
+                                exit = fadeOut(tween(90)) + androidx.compose.animation.shrinkHorizontally()
+                            ) {
+                                IconButton(onClick = { submitDirectSearch() }) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Close,
-                                        contentDescription = if (searchQuery.isNotEmpty()) "Clear" else "Close search",
-                                        modifier = Modifier.size(20.dp)
+                                        imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
+                                        contentDescription = "Search",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
-                                if (searchQuery.isNotBlank()) {
-                                    IconButton(onClick = { submitDirectSearch() }) {
-                                        Icon(
-                                            imageVector = Icons.AutoMirrored.Rounded.ArrowForward,
-                                            contentDescription = "Search",
-                                            tint = MaterialTheme.colorScheme.primary,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                }
                             }
-                        },
-                        singleLine = true,
-                        shape = CircleShape,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Uri,
-                            imeAction = ImeAction.Search
-                        ),
-                        keyboardActions = KeyboardActions(onSearch = { submitDirectSearch() }),
-                        colors = daylightTextFieldColors(containerColor = searchBg, borderless = true),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .focusRequester(focusRequester)
-                    )
+                        }
+                    }
                 }
             }
         } else {
@@ -410,88 +467,94 @@ fun DiscoverScreen(
                     .verticalScroll(rememberScrollState())
                     .padding(top = if (state.showDiscoverSearchBar) 30.dp else 0.dp, bottom = 24.dp)
             ) {
-                if (state.discoverSites.isEmpty()) {
-                    ExpressiveSurfaceCard(
-                        modifier = Modifier.fillMaxWidth(),
-                        containerColor = if (hasWallpaper) extra.cardElevatedBg.copy(alpha = 0.88f) else extra.cardElevatedBg,
-                        cornerRadius = 26.dp
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 38.dp, horizontal = 24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                androidx.compose.animation.AnimatedContent(
+                    targetState = state.discoverSites.isEmpty(),
+                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+                    label = "discoverEmptyOrGrid"
+                ) { isEmpty ->
+                    if (isEmpty) {
+                        ExpressiveSurfaceCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            containerColor = if (hasWallpaper) extra.cardElevatedBg.copy(alpha = 0.88f) else extra.cardElevatedBg,
+                            cornerRadius = 26.dp
                         ) {
-                            Box(
+                            Column(
                                 modifier = Modifier
-                                    .size(58.dp)
-                                    .clip(CircleShape)
-                                    .background(MaterialTheme.colorScheme.primaryContainer),
-                                contentAlignment = Alignment.Center
+                                    .fillMaxWidth()
+                                    .padding(vertical = 38.dp, horizontal = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Language,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.size(28.dp)
+                                Box(
+                                    modifier = Modifier
+                                        .size(58.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Language,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "No websites added yet",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Spacer(modifier = Modifier.height(4.dp))
+                                Text(
+                                    text = "Use the + button in the footer to add websites",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
                                 )
                             }
-                            Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "No websites added yet",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = "Use the + button in the footer to add websites",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                textAlign = TextAlign.Center
-                            )
                         }
-                    }
-                } else {
-                    val totalItems = state.discoverSites.size
-                    val rowCount = (totalItems + cols - 1) / cols
-                    val iconBackingBg = MaterialTheme.colorScheme.surfaceContainerHigh
+                    } else {
+                        val totalItems = state.discoverSites.size
+                        val rowCount = (totalItems + cols - 1) / cols
+                        val iconBackingBg = MaterialTheme.colorScheme.surfaceContainerHigh
 
-                    Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
-                        for (r in 0 until rowCount) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(colGap),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                for (c in 0 until cols) {
-                                    val idx = r * cols + c
-                                    if (idx < totalItems) {
-                                        val site = state.discoverSites[idx]
-                                        val host = site.host
-                                        val favicon = if (host != null) state.faviconMap[host] else null
+                        Column(verticalArrangement = Arrangement.spacedBy(rowGap)) {
+                            for (r in 0 until rowCount) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(colGap),
+                                    verticalAlignment = Alignment.Top
+                                ) {
+                                    for (c in 0 until cols) {
+                                        val idx = r * cols + c
+                                        if (idx < totalItems) {
+                                            val site = state.discoverSites[idx]
+                                            val host = site.host
+                                            val favicon = if (host != null) state.faviconMap[host] else null
 
-                                        WebsiteShortcutTile(
-                                            title = site.title,
-                                            host = host ?: site.url,
-                                            favicon = favicon,
-                                            backingColor = iconBackingBg,
-                                            pillContainerColor = iconBackingBg,
-                                            layoutStyle = layoutStyle,
-                                            iconShape = siteIconShape,
-                                            iconSize = iconSize,
-                                            showLabel = showLabels,
-                                            onClick = {
-                                                if (isSearchBarActive) deactivateSearch(clearText = false)
-                                                onOpenSite(site)
-                                            },
-                                            onLongClick = {
-                                                if (isSearchBarActive) deactivateSearch(clearText = false)
-                                                menuSite = site
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    } else {
-                                        Spacer(modifier = Modifier.weight(1f))
+                                            WebsiteShortcutTile(
+                                                title = site.title,
+                                                host = host ?: site.url,
+                                                favicon = favicon,
+                                                backingColor = iconBackingBg,
+                                                pillContainerColor = iconBackingBg,
+                                                layoutStyle = layoutStyle,
+                                                iconShape = siteIconShape,
+                                                iconSize = iconSize,
+                                                showLabel = showLabels,
+                                                onClick = {
+                                                    if (isSearchBarActive) deactivateSearch(clearText = true)
+                                                    onOpenSite(site)
+                                                },
+                                                onLongClick = {
+                                                    if (isSearchBarActive) deactivateSearch(clearText = true)
+                                                    menuSite = site
+                                                },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        } else {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
                                     }
                                 }
                             }
@@ -507,8 +570,8 @@ fun DiscoverScreen(
                 searchQuery.trim().isNotEmpty()
             androidx.compose.animation.AnimatedVisibility(
                 visible = showSuggestions,
-                enter = fadeIn(tween(durationMillis = 90)),
-                exit = fadeOut(tween(durationMillis = 80)),
+                enter = fadeIn(tween(durationMillis = 120)) + androidx.compose.animation.expandVertically(tween(140)),
+                exit = fadeOut(tween(durationMillis = 90)),
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(top = 8.dp)
@@ -524,6 +587,7 @@ fun DiscoverScreen(
                 ) {
                     Column(
                         modifier = Modifier
+                            .animateContentSize(tween(140))
                             .verticalScroll(rememberScrollState())
                             .padding(vertical = 6.dp)
                     ) {
@@ -622,7 +686,10 @@ fun DiscoverScreen(
                                 trailingIcon = Icons.Rounded.NorthWest,
                                 onTrailingClick = {
                                     haptics.tick()
-                                    searchQuery = suggestion
+                                    searchQueryField = androidx.compose.ui.text.input.TextFieldValue(
+                                        text = suggestion,
+                                        selection = androidx.compose.ui.text.TextRange(suggestion.length)
+                                    )
                                 },
                                 onClick = { submitDirectSearch(suggestion) }
                             )
@@ -782,22 +849,30 @@ fun SiteFaviconBadge(
             .background(if (favicon != null) containerColor else tintPair.first),
         contentAlignment = Alignment.Center
     ) {
-        if (favicon != null) {
-            Image(
-                bitmap = favicon,
-                contentDescription = title,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Text(
-                text = (title.ifBlank { host }).take(1).uppercase(),
-                style = MaterialTheme.typography.titleMedium.copy(
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = (size.value * 0.38f).sp
-                ),
-                color = tintPair.second
-            )
+        androidx.compose.animation.Crossfade(
+            targetState = favicon,
+            animationSpec = tween(160),
+            label = "faviconFade"
+        ) { bmp ->
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        text = (title.ifBlank { host }).take(1).uppercase(),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = (size.value * 0.38f).sp
+                        ),
+                        color = tintPair.second
+                    )
+                }
+            }
         }
     }
 }
@@ -829,103 +904,124 @@ private fun WebsiteShortcutTile(
         label = "siteTileScale"
     )
 
-    if (layoutStyle == ShortcutLayoutStyle.PILL) {
-        Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .clip(CircleShape)
-                .background(pillContainerColor)
-                .combinedClickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClick = {
-                        haptics.tick()
-                        onClick()
-                    },
-                    onLongClick = {
-                        haptics.longPress()
-                        onLongClick()
-                    }
-                )
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Start
-        ) {
-            SiteFaviconBadge(
-                title = title,
-                host = host,
-                favicon = favicon,
-                size = 32.dp,
-                shape = iconShape,
-                containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
-            )
-            if (showLabel) {
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                    color = adaptiveContentColor(pillContainerColor, preferred = MaterialTheme.colorScheme.onSurface),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        return
-    }
-
-    Column(
+    androidx.compose.animation.AnimatedContent(
+        targetState = layoutStyle == ShortcutLayoutStyle.PILL,
+        transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(130)) },
         modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier
-                .size(iconSize)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .combinedClickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    onClick = {
-                        haptics.tick()
-                        onClick()
-                    },
-                    onLongClick = {
-                        haptics.longPress()
-                        onLongClick()
+        label = "siteLayoutSwitch"
+    ) { isPill ->
+        if (isPill) {
+            val pillLabelColor = adaptiveContentColor(pillContainerColor, preferred = MaterialTheme.colorScheme.onSurface)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
                     }
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            val isMinimal = layoutStyle == ShortcutLayoutStyle.MINIMAL
-            SiteFaviconBadge(
-                title = title,
-                host = host,
-                favicon = favicon,
-                size = if (isMinimal) iconSize * 0.78f else iconSize,
-                shape = iconShape,
-                containerColor = if (isMinimal) Color.Transparent else backingColor
-            )
-        }
-        if (showLabel) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 11.5.sp
-                ),
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
+                    .clip(CircleShape)
+                    .background(pillContainerColor)
+                    .combinedClickable(
+                        interactionSource = interactionSource,
+                        indication = androidx.compose.material3.ripple(bounded = true, color = pillLabelColor.copy(alpha = 0.18f)),
+                        onClick = {
+                            haptics.tick()
+                            onClick()
+                        },
+                        onLongClick = {
+                            haptics.longPress()
+                            onLongClick()
+                        }
+                    )
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (showLabel) Arrangement.Start else Arrangement.Center
+            ) {
+                SiteFaviconBadge(
+                    title = title,
+                    host = host,
+                    favicon = favicon,
+                    size = iconSize.coerceIn(22.dp, 38.dp),
+                    shape = iconShape,
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                )
+                AnimatedVisibility(
+                    visible = showLabel,
+                    enter = fadeIn(tween(150)) + androidx.compose.animation.expandHorizontally(),
+                    exit = fadeOut(tween(110)) + androidx.compose.animation.shrinkHorizontally()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = pillLabelColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(iconSize)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                        .combinedClickable(
+                            interactionSource = interactionSource,
+                            indication = null,
+                            onClick = {
+                                haptics.tick()
+                                onClick()
+                            },
+                            onLongClick = {
+                                haptics.longPress()
+                                onLongClick()
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val isMinimal = layoutStyle == ShortcutLayoutStyle.MINIMAL
+                    SiteFaviconBadge(
+                        title = title,
+                        host = host,
+                        favicon = favicon,
+                        size = if (isMinimal) iconSize * 0.78f else iconSize,
+                        shape = iconShape,
+                        containerColor = if (isMinimal) Color.Transparent else backingColor
+                    )
+                }
+                AnimatedVisibility(
+                    visible = showLabel,
+                    enter = fadeIn(tween(150)) + androidx.compose.animation.expandVertically(),
+                    exit = fadeOut(tween(110)) + androidx.compose.animation.shrinkVertically()
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val siteLabelColor = MaterialTheme.colorScheme.onBackground
+                        Text(
+                            text = title,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 11.5.sp,
+                                shadow = com.daylight.hub.ui.theme.wallpaperTextShadow(siteLabelColor)
+                            ),
+                            color = siteLabelColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
         }
     }
 }

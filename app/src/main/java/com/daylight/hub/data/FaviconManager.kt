@@ -163,13 +163,18 @@ object FaviconManager {
             } else {
                 bitmap
             }
-            runCatching {
-                FileOutputStream(file).use { out ->
+            val saved = runCatching {
+                val tmp = java.io.File(file.parentFile, "${file.name}.tmp")
+                FileOutputStream(tmp).use { out ->
                     scaled.compress(Bitmap.CompressFormat.PNG, 95, out)
                 }
-            }
+                if (!tmp.renameTo(file)) {
+                    file.delete()
+                    tmp.renameTo(file)
+                } else true
+            }.getOrDefault(false)
             val img = scaled.asImageBitmap()
-            memoryCache[host] = img
+            if (saved) memoryCache[host] = img
             return@withContext host to img
         }
         null

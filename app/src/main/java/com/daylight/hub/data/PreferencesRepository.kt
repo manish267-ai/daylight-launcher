@@ -25,7 +25,10 @@ class PreferencesRepository(private val context: Context) {
         val wallpaperMode = runCatching {
             WallpaperMode.valueOf(prefs.getString(KEY_WALLPAPER_MODE, WallpaperMode.SOLID.name)!!)
         }.getOrDefault(WallpaperMode.SOLID)
-        val scrim = prefs.getFloat(KEY_WALLPAPER_SCRIM, 0.25f).coerceIn(0f, 1f)
+        val wallpaperEffect = runCatching {
+            WallpaperEffect.valueOf(prefs.getString(KEY_WALLPAPER_EFFECT, WallpaperEffect.AUTO.name)!!)
+        }.getOrDefault(WallpaperEffect.AUTO)
+        val scrim = prefs.getFloat(KEY_WALLPAPER_SCRIM, 0.25f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.25f
         val iconShape = runCatching {
             AppIconShape.valueOf(prefs.getString(KEY_ICON_SHAPE, AppIconShape.ORIGINAL.name)!!)
         }.getOrDefault(AppIconShape.ORIGINAL)
@@ -70,6 +73,7 @@ class PreferencesRepository(private val context: Context) {
             themePalette = palette,
             themeMode = mode,
             wallpaperMode = wallpaperMode,
+            wallpaperEffect = wallpaperEffect,
             wallpaperScrimAlpha = scrim,
             hasCustomWallpaper = customWallpaperFile.exists(),
             appIconShape = iconShape,
@@ -115,7 +119,11 @@ class PreferencesRepository(private val context: Context) {
     fun savePalette(palette: ThemePalette) = prefs.edit().putString(KEY_PALETTE, palette.name).apply()
     fun saveThemeMode(mode: ThemeMode) = prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
     fun saveWallpaperMode(mode: WallpaperMode) = prefs.edit().putString(KEY_WALLPAPER_MODE, mode.name).apply()
-    fun saveWallpaperScrim(alpha: Float) = prefs.edit().putFloat(KEY_WALLPAPER_SCRIM, alpha.coerceIn(0f, 1f)).apply()
+    fun saveWallpaperEffect(effect: WallpaperEffect) = prefs.edit().putString(KEY_WALLPAPER_EFFECT, effect.name).apply()
+    fun saveWallpaperScrim(alpha: Float) {
+        val safe = alpha.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.25f
+        prefs.edit().putFloat(KEY_WALLPAPER_SCRIM, safe).apply()
+    }
     fun saveIconShape(shape: AppIconShape) = prefs.edit().putString(KEY_ICON_SHAPE, shape.name).apply()
     fun saveIconPack(packageName: String?) = prefs.edit().putString(KEY_ICON_PACK_PKG, packageName ?: "").apply()
     fun saveMatchIconPackToTheme(enabled: Boolean) = prefs.edit().putBoolean(KEY_MATCH_ICON_PACK_THEME, enabled).apply()
@@ -155,40 +163,6 @@ class PreferencesRepository(private val context: Context) {
 
     fun getSavedRingVolume(defaultVol: Int): Int =
         prefs.getInt(KEY_SAVED_RING_VOLUME, defaultVol).coerceAtLeast(1)
-
-    fun saveNormalVolumes(volumes: Map<Int, Int>) {
-        val obj = JSONObject()
-        volumes.forEach { (stream, vol) ->
-            if (vol >= 0) obj.put(stream.toString(), vol)
-        }
-        prefs.edit().putString(KEY_SAVED_NORMAL_VOLUMES, obj.toString()).apply()
-    }
-
-    fun loadNormalVolumes(): Map<Int, Int> {
-        val raw = prefs.getString(KEY_SAVED_NORMAL_VOLUMES, null).orEmpty()
-        if (raw.isBlank()) return emptyMap()
-        return runCatching {
-            val obj = JSONObject(raw)
-            buildMap {
-                obj.keys().forEach { key ->
-                    val stream = key.toIntOrNull() ?: return@forEach
-                    val vol = obj.optInt(key, -1)
-                    if (vol >= 0) put(stream, vol)
-                }
-            }
-        }.getOrDefault(emptyMap())
-    }
-
-    fun clearSavedVolumes() {
-        prefs.edit().remove(KEY_SAVED_NORMAL_VOLUMES).apply()
-    }
-
-    fun setSilentModeActive(active: Boolean) {
-        prefs.edit().putBoolean(KEY_SILENT_MODE_ACTIVE, active).apply()
-    }
-
-    fun isSilentModeActive(): Boolean =
-        prefs.getBoolean(KEY_SILENT_MODE_ACTIVE, false)
 
     fun saveShortcuts(slots: List<QuickActionSlot>) {
         val array = JSONArray()
@@ -284,43 +258,46 @@ class PreferencesRepository(private val context: Context) {
             var fallbackY = 0
             buildList {
                 for (i in 0 until arr.length()) {
-                    val obj = arr.getJSONObject(i)
-                    val size = runCatching {
-                        WidgetSize.valueOf(obj.optString("size", WidgetSize.MEDIUM.name))
-                    }.getOrDefault(WidgetSize.MEDIUM)
-                    val defaultSpanY = when (size) {
-                        WidgetSize.COMPACT -> 1
-                        WidgetSize.MEDIUM -> 2
-                        WidgetSize.LARGE -> 3
-                    }
-                    val hasGridCoords = obj.has("cellX") && obj.has("cellY") && obj.has("spanX") && obj.has("spanY")
-                    val spanX = obj.optInt("spanX", gridCols).coerceIn(1, gridCols)
-                    val spanY = obj.optInt("spanY", defaultSpanY).coerceIn(1, 12)
-                    val cellX = if (hasGridCoords) obj.optInt("cellX", 0).coerceIn(0, (gridCols - spanX).coerceAtLeast(0)) else 0
-                    val cellY = if (hasGridCoords) obj.optInt("cellY", fallbackY).coerceAtLeast(0) else fallbackY
-                    fallbackY = maxOf(fallbackY + spanY, cellY + spanY)
-                    val appWidgetId = obj.optInt("appWidgetId", -1)
-                    val iconPackage = obj.optString("iconPackage", "").ifBlank { null }
-                    if (appWidgetId == -1 && iconPackage == null) continue
-                    val iconShape = runCatching {
-                        IconWidgetShape.valueOf(obj.optString("iconShape", IconWidgetShape.COOKIE_7.name))
-                    }.getOrDefault(IconWidgetShape.COOKIE_7)
-                    val shortcutId = obj.optString("shortcutId", "").ifBlank { null }
-                    add(
-                        LauncherWidget(
-                            id = obj.getString("id"),
-                            title = obj.optString("title", "Widget"),
-                            appWidgetId = appWidgetId,
-                            size = size,
-                            spanX = spanX,
-                            spanY = spanY,
-                            cellX = cellX,
-                            cellY = cellY,
-                            iconPackage = iconPackage,
-                            iconShape = iconShape,
-                            shortcutId = shortcutId
+                    val obj = arr.optJSONObject(i) ?: continue
+                    runCatching {
+                        val size = runCatching {
+                            WidgetSize.valueOf(obj.optString("size", WidgetSize.MEDIUM.name))
+                        }.getOrDefault(WidgetSize.MEDIUM)
+                        val defaultSpanY = when (size) {
+                            WidgetSize.COMPACT -> 1
+                            WidgetSize.MEDIUM -> 2
+                            WidgetSize.LARGE -> 3
+                        }
+                        val hasGridCoords = obj.has("cellX") && obj.has("cellY") && obj.has("spanX") && obj.has("spanY")
+                        val spanX = obj.optInt("spanX", gridCols).coerceIn(1, gridCols)
+                        val spanY = obj.optInt("spanY", defaultSpanY).coerceIn(1, 12)
+                        val cellX = if (hasGridCoords) obj.optInt("cellX", 0).coerceIn(0, (gridCols - spanX).coerceAtLeast(0)) else 0
+                        val cellY = if (hasGridCoords) obj.optInt("cellY", fallbackY).coerceAtLeast(0) else fallbackY
+                        fallbackY = maxOf(fallbackY + spanY, cellY + spanY)
+                        val appWidgetId = obj.optInt("appWidgetId", -1)
+                        val iconPackage = obj.optString("iconPackage", "").ifBlank { null }
+                        if (appWidgetId == -1 && iconPackage == null) return@runCatching
+                        val iconShape = runCatching {
+                            IconWidgetShape.valueOf(obj.optString("iconShape", IconWidgetShape.COOKIE_7.name))
+                        }.getOrDefault(IconWidgetShape.COOKIE_7)
+                        val shortcutId = obj.optString("shortcutId", "").ifBlank { null }
+                        val id = obj.optString("id").ifBlank { "widget_$i" }
+                        add(
+                            LauncherWidget(
+                                id = id,
+                                title = obj.optString("title", "Widget"),
+                                appWidgetId = appWidgetId,
+                                size = size,
+                                spanX = spanX,
+                                spanY = spanY,
+                                cellX = cellX,
+                                cellY = cellY,
+                                iconPackage = iconPackage,
+                                iconShape = iconShape,
+                                shortcutId = shortcutId
+                            )
                         )
-                    )
+                    }
                 }
             }
         }.getOrDefault(defaultWidgets())
@@ -332,16 +309,19 @@ class PreferencesRepository(private val context: Context) {
             val array = JSONArray(raw)
             buildList {
                 for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
-                    val url = FaviconManager.normalizeUrl(obj.optString("url", "")) ?: continue
-                    add(
-                        DiscoverSite(
-                            id = obj.getString("id"),
-                            title = obj.optString("title", FaviconManager.suggestedTitleFromUrl(url)),
-                            url = url,
-                            createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                    val obj = array.optJSONObject(i) ?: continue
+                    runCatching {
+                        val url = FaviconManager.normalizeUrl(obj.optString("url", "")) ?: return@runCatching
+                        val id = obj.optString("id").ifBlank { "site_$i" }
+                        add(
+                            DiscoverSite(
+                                id = id,
+                                title = obj.optString("title", FaviconManager.suggestedTitleFromUrl(url)),
+                                url = url,
+                                createdAt = obj.optLong("createdAt", System.currentTimeMillis())
+                            )
                         )
-                    )
+                    }
                 }
             }
         }.getOrDefault(defaultDiscoverSites())
@@ -377,6 +357,7 @@ class PreferencesRepository(private val context: Context) {
         private const val KEY_PALETTE = "palette"
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_WALLPAPER_MODE = "wallpaper_mode"
+        private const val KEY_WALLPAPER_EFFECT = "wallpaper_effect"
         private const val KEY_WALLPAPER_SCRIM = "wallpaper_scrim"
         private const val KEY_ICON_SHAPE = "icon_shape"
         private const val KEY_ICON_PACK_PKG = "icon_pack_pkg"
@@ -401,8 +382,6 @@ class PreferencesRepository(private val context: Context) {
         private const val KEY_CUSTOM_APP_LABELS = "custom_app_labels"
         private const val KEY_CUSTOM_APP_ICONS = "custom_app_icons"
         private const val KEY_SAVED_RING_VOLUME = "saved_ring_volume"
-        private const val KEY_SAVED_NORMAL_VOLUMES = "saved_normal_volumes_json"
-        private const val KEY_SILENT_MODE_ACTIVE = "silent_mode_active"
         private const val KEY_SHORTCUTS_JSON = "shortcuts_v3_json"
         private const val KEY_GREETING_STYLE = "greeting_style"
         private const val KEY_HAPTICS = "haptics"

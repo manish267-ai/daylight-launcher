@@ -153,7 +153,13 @@ object SearchSuggestionsHelper {
         }
         val code = conn.responseCode
         if (code !in 200..299 || code == HttpURLConnection.HTTP_NO_CONTENT) {
-            runCatching { conn.errorStream?.use { it.readBytes() } }
+            runCatching {
+                conn.errorStream?.use { err ->
+                    val skipBuf = ByteArray(4096)
+                    err.read(skipBuf)
+                }
+            }
+            conn.disconnect()
             return null
         }
         val charset = extractCharset(conn.contentType)
@@ -166,7 +172,10 @@ object SearchSuggestionsHelper {
                 val read = input.read(chunk)
                 if (read == -1) break
                 total += read
-                if (total > MAX_BYTES) return null
+                if (total > MAX_BYTES) {
+                    conn.disconnect()
+                    return null
+                }
                 buffer.write(chunk, 0, read)
             }
             buffer.toString(charset.name())

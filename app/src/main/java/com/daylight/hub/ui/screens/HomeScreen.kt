@@ -20,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -33,6 +34,7 @@ import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -81,6 +83,7 @@ import com.daylight.hub.data.QuickActionSlot
 import com.daylight.hub.data.QuickActionType
 import com.daylight.hub.data.ShortcutLayoutStyle
 import com.daylight.hub.data.WallpaperMode
+import com.daylight.hub.ui.components.CrispMotion
 import com.daylight.hub.ui.components.ExpressivePillButton
 import com.daylight.hub.ui.components.LocalMotionConfig
 import com.daylight.hub.ui.components.ShortcutTile
@@ -141,6 +144,7 @@ fun HomeScreen(
     // 1:1 finger-tracking swipe-up gesture to pull up the App Drawer smoothly
     val latestOnDragDelta = androidx.compose.runtime.rememberUpdatedState(onDrawerDragDelta)
     val latestOnDragEnd = androidx.compose.runtime.rememberUpdatedState(onDrawerDragEnd)
+    val latestHaptics = androidx.compose.runtime.rememberUpdatedState(haptics)
     val scrollState = rememberScrollState()
     val swipeUpConnection = remember(isEditing) {
         var isDraggingDrawer = false
@@ -168,7 +172,7 @@ fun HomeScreen(
                         isDraggingDrawer = true
                         if (!crossedHapticThreshold) {
                             crossedHapticThreshold = true
-                            haptics.tick()
+                            latestHaptics.value.tick()
                         }
                     }
                     latestOnDragDelta.value(available.y)
@@ -185,7 +189,7 @@ fun HomeScreen(
                     return Velocity(0f, available.y)
                 }
                 if (!isEditing && !scrollState.canScrollForward && available.y < -1200f) {
-                    haptics.tick()
+                    latestHaptics.value.tick()
                     latestOnDragEnd.value(available.y)
                     return Velocity(0f, available.y)
                 }
@@ -228,8 +232,16 @@ fun HomeScreen(
     } else {
         state.homeIconSizeDp.dp
     }
-    val rowGap = if (state.shortcutLayoutStyle == ShortcutLayoutStyle.PILL) 10.dp else 20.dp
-    val colGap = if (state.shortcutLayoutStyle == ShortcutLayoutStyle.PILL) 10.dp else 6.dp
+    val rowGap by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (state.shortcutLayoutStyle == ShortcutLayoutStyle.PILL) 10.dp else 20.dp,
+        animationSpec = CrispMotion.slideDpSpec(motion.responsiveMotion),
+        label = "homeRowGap"
+    )
+    val colGap by androidx.compose.animation.core.animateDpAsState(
+        targetValue = if (state.shortcutLayoutStyle == ShortcutLayoutStyle.PILL) 10.dp else 6.dp,
+        animationSpec = CrispMotion.slideDpSpec(motion.responsiveMotion),
+        label = "homeColGap"
+    )
 
     LaunchedEffect(cols, rows) {
         val total = cols * rows
@@ -277,23 +289,27 @@ fun HomeScreen(
                     )
                     .padding(vertical = 4.dp)
             ) {
+                val greetingColor = MaterialTheme.colorScheme.onBackground
+                val greetingShadow = com.daylight.hub.ui.theme.wallpaperTextShadow(greetingColor, strong = true)
                 Text(
                     text = greetingPair.first,
                     style = MaterialTheme.typography.displayMedium.copy(
                         fontSize = 40.sp,
                         lineHeight = 46.sp,
-                        fontWeight = FontWeight.Normal
+                        fontWeight = FontWeight.Normal,
+                        shadow = greetingShadow
                     ),
-                    color = MaterialTheme.colorScheme.onBackground
+                    color = greetingColor
                 )
                 Text(
                     text = greetingPair.second,
                     style = MaterialTheme.typography.displayMedium.copy(
                         fontSize = 40.sp,
                         lineHeight = 46.sp,
-                        fontWeight = FontWeight.Normal
+                        fontWeight = FontWeight.Normal,
+                        shadow = greetingShadow
                     ),
-                    color = MaterialTheme.colorScheme.onBackground,
+                    color = greetingColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -488,14 +504,35 @@ fun HomeScreen(
                                         ),
                                     contentAlignment = Alignment.TopCenter
                                 ) {
+                                    val editInteraction = remember(slotIndex) { MutableInteractionSource() }
+                                    val editPressed by editInteraction.collectIsPressedAsState()
+                                    val editPressScale by animateFloatAsState(
+                                        targetValue = if (isEditing && editPressed && !isBeingDragged) 0.93f else 1f,
+                                        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                        label = "homeEditPress_$slotIndex"
+                                    )
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .graphicsLayer {
                                                 translationX = slideX.value
                                                 translationY = slideY.value
+                                                scaleX = editPressScale
+                                                scaleY = editPressScale
                                                 alpha = if (isBeingDragged) 0f else 1f
-                                            },
+                                            }
+                                            .then(
+                                                if (isEditing) {
+                                                    Modifier.clickable(
+                                                        interactionSource = editInteraction,
+                                                        indication = null,
+                                                        onClick = {
+                                                            haptics.tick()
+                                                            onEditSlot(slotIndex)
+                                                        }
+                                                    )
+                                                } else Modifier
+                                            ),
                                         contentAlignment = Alignment.TopCenter
                                     ) {
                                         ShortcutTile(
@@ -518,38 +555,47 @@ fun HomeScreen(
                                             modifier = Modifier.fillMaxWidth()
                                         )
 
-                                        // Corner Remove '×' badge pops in smoothly on occupied slots during Edit Mode
-                                        androidx.compose.animation.AnimatedVisibility(
-                                            visible = isEditing && !slot.isEmpty && !isBeingDragged,
-                                            enter = fadeIn(tween(130)) + scaleIn(
-                                                initialScale = 0.5f,
-                                                animationSpec = spring(
-                                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                    stiffness = Spring.StiffnessMedium
-                                                )
-                                            ),
-                                            exit = fadeOut(tween(90)) + scaleOut(targetScale = 0.5f),
-                                            modifier = Modifier
-                                                .align(Alignment.TopEnd)
-                                                .padding(top = 0.dp, end = 4.dp)
+                                        // Corner Remove '×' badge anchored cleanly to the icon bounds (or pill end)
+                                        val isPillMode = state.shortcutLayoutStyle == ShortcutLayoutStyle.PILL
+                                        Box(
+                                            modifier = if (isPillMode) {
+                                                Modifier.matchParentSize()
+                                            } else {
+                                                Modifier.width((iconSize + 10.dp).coerceAtLeast(48.dp))
+                                            }
                                         ) {
-                                            Box(
+                                            androidx.compose.animation.AnimatedVisibility(
+                                                visible = isEditing && !slot.isEmpty && !isBeingDragged,
+                                                enter = fadeIn(tween(130)) + scaleIn(
+                                                    initialScale = 0.5f,
+                                                    animationSpec = spring(
+                                                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                                                        stiffness = Spring.StiffnessMedium
+                                                    )
+                                                ),
+                                                exit = fadeOut(tween(90)) + scaleOut(targetScale = 0.5f),
                                                 modifier = Modifier
-                                                    .size(22.dp)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.errorContainer)
-                                                    .clickable {
-                                                        haptics.tick()
-                                                        onRemoveSlot(slotIndex)
-                                                    },
-                                                contentAlignment = Alignment.Center
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(top = 0.dp, end = if (isPillMode) 4.dp else 0.dp)
                                             ) {
-                                                Icon(
-                                                    imageVector = Icons.Rounded.Close,
-                                                    contentDescription = "Remove shortcut",
-                                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                                    modifier = Modifier.size(13.dp)
-                                                )
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.errorContainer)
+                                                        .clickable {
+                                                            haptics.tick()
+                                                            onRemoveSlot(slotIndex)
+                                                        },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Close,
+                                                        contentDescription = "Remove shortcut",
+                                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                                        modifier = Modifier.size(13.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -585,11 +631,18 @@ fun HomeScreen(
                 else -> slot.label
             }
             val dragWidthDp = with(density) { origin.width.toDp() }
-            val lift by animateFloatAsState(
-                targetValue = 1.08f,
-                animationSpec = spring(dampingRatio = 0.7f, stiffness = 620f),
-                label = "overlayLift"
-            )
+            val liftAnim = remember(activeDragSlot) { Animatable(1f) }
+            LaunchedEffect(activeDragSlot, motion.responsiveMotion) {
+                if (motion.responsiveMotion) {
+                    liftAnim.snapTo(1f)
+                    liftAnim.animateTo(
+                        targetValue = 1.08f,
+                        animationSpec = spring(dampingRatio = 0.7f, stiffness = 620f)
+                    )
+                } else {
+                    liftAnim.snapTo(1.04f)
+                }
+            }
             Box(
                 modifier = Modifier
                     .zIndex(50f)
@@ -601,8 +654,8 @@ fun HomeScreen(
                     }
                     .size(width = dragWidthDp, height = with(density) { origin.height.toDp() })
                     .graphicsLayer {
-                        scaleX = lift
-                        scaleY = lift
+                        scaleX = liftAnim.value
+                        scaleY = liftAnim.value
                     },
                 contentAlignment = Alignment.TopCenter
             ) {

@@ -218,6 +218,7 @@ fun DaylightSheetOverlay(
     val density = LocalDensity.current
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
+    val motion = LocalMotionConfig.current
     val latestOnDismiss by rememberUpdatedState(onDismissRequest)
 
     val progress = remember { Animatable(0f) }
@@ -229,10 +230,14 @@ fun DaylightSheetOverlay(
         animJob = scope.launch {
             progress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                )
+                animationSpec = if (motion.responsiveMotion) {
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                } else {
+                    androidx.compose.animation.core.tween(140)
+                }
             )
         }
     }
@@ -247,10 +252,14 @@ fun DaylightSheetOverlay(
             animJob = scope.launch {
                 progress.animateTo(
                     targetValue = 0f,
-                    animationSpec = spring(
-                        dampingRatio = Spring.DampingRatioNoBouncy,
-                        stiffness = Spring.StiffnessMedium
-                    ),
+                    animationSpec = if (motion.responsiveMotion) {
+                        spring(
+                            dampingRatio = Spring.DampingRatioNoBouncy,
+                            stiffness = Spring.StiffnessMedium
+                        )
+                    } else {
+                        androidx.compose.animation.core.tween(120)
+                    },
                     initialVelocity = initialVel
                 )
                 latestOnDismiss()
@@ -264,10 +273,14 @@ fun DaylightSheetOverlay(
         animJob = scope.launch {
             progress.animateTo(
                 targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = Spring.StiffnessMediumLow
-                ),
+                animationSpec = if (motion.responsiveMotion) {
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = Spring.StiffnessMediumLow
+                    )
+                } else {
+                    androidx.compose.animation.core.tween(120)
+                },
                 initialVelocity = initialVel
             )
         }
@@ -327,7 +340,7 @@ fun DaylightSheetOverlay(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) * 0.44f }
+                .graphicsLayer { alpha = progress.value.coerceIn(0f, 1f) * 0.34f }
                 .background(Color.Black)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -372,16 +385,19 @@ fun DaylightSheetOverlay(
                     .navigationBarsPadding()
             ) {
                 // Dedicated top-edge swipe-to-dismiss handle bar (always lowers & dismisses)
+                val latestHeightPx by rememberUpdatedState(effectiveHeightPx)
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(34.dp)
-                        .pointerInput(effectiveHeightPx) {
+                        .pointerInput(Unit) {
                             val tracker = VelocityTracker()
+                            var totalDragY = 0f
                             detectVerticalDragGestures(
                                 onDragStart = {
                                     if (isClosing) return@detectVerticalDragGestures
                                     tracker.resetTracking()
+                                    totalDragY = 0f
                                     animJob?.cancel()
                                     focusManager.clearFocus(force = true)
                                     keyboard?.hide()
@@ -389,20 +405,23 @@ fun DaylightSheetOverlay(
                                 onVerticalDrag = { change, dragAmount ->
                                     if (isClosing) return@detectVerticalDragGestures
                                     change.consume()
-                                    tracker.addPosition(change.uptimeMillis, change.position)
-                                    val next = (progress.value - dragAmount / effectiveHeightPx).coerceIn(0f, 1f)
+                                    totalDragY += dragAmount
+                                    tracker.addPosition(change.uptimeMillis, Offset(0f, totalDragY))
+                                    val h = latestHeightPx.coerceAtLeast(1f)
+                                    val next = (progress.value - dragAmount / h).coerceIn(0f, 1f)
                                     scope.launch(start = CoroutineStart.UNDISPATCHED) { progress.snapTo(next) }
                                 },
                                 onDragEnd = {
                                     if (isClosing) return@detectVerticalDragGestures
                                     val vy = tracker.calculateVelocity().y
+                                    val h = latestHeightPx.coerceAtLeast(1f)
                                     val shouldDismiss = vy > 650f || (vy >= -650f && progress.value < 0.78f)
-                                    if (shouldDismiss) dismissWithVelocity(vy, effectiveHeightPx)
-                                    else settleOpenWithVelocity(vy, effectiveHeightPx)
+                                    if (shouldDismiss) dismissWithVelocity(vy, h)
+                                    else settleOpenWithVelocity(vy, h)
                                 },
                                 onDragCancel = {
                                     if (isClosing) return@detectVerticalDragGestures
-                                    settleOpenWithVelocity(0f, effectiveHeightPx)
+                                    settleOpenWithVelocity(0f, latestHeightPx.coerceAtLeast(1f))
                                 }
                             )
                         },

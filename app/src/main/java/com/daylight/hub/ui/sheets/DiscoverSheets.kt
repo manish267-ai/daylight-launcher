@@ -1,13 +1,21 @@
 package com.daylight.hub.ui.sheets
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -16,8 +24,10 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -38,7 +48,6 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -48,16 +57,21 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -67,16 +81,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.daylight.hub.data.DaylightState
 import com.daylight.hub.data.DiscoverSite
 import com.daylight.hub.data.FaviconManager
+import com.daylight.hub.ui.components.ClearDialogBlur
+import com.daylight.hub.ui.components.CrispMotion
 import com.daylight.hub.ui.components.DaylightSheetOverlay
 import com.daylight.hub.ui.components.ExpressivePillButton
 import com.daylight.hub.ui.components.ExpressiveSurfaceCard
+import com.daylight.hub.ui.components.LocalMotionConfig
 import com.daylight.hub.ui.components.daylightTextFieldColors
 import com.daylight.hub.ui.components.rememberExpressiveHaptics
 import com.daylight.hub.ui.screens.SiteFaviconBadge
 import com.daylight.hub.ui.theme.LocalDaylightColors
+import kotlinx.coroutines.launch
 
 @Composable
 fun AddEditWebsiteSheet(
@@ -252,7 +271,12 @@ fun DiscoverSearchSheet(
         }
     }
 
-    DaylightSheetOverlay(onDismissRequest = onDismiss, maxHeightFraction = 0.82f) { _ ->
+    val listState = rememberLazyListState()
+    DaylightSheetOverlay(
+        onDismissRequest = onDismiss,
+        maxHeightFraction = 0.82f,
+        isContentAtTop = { matchingSites.isEmpty() || !listState.canScrollBackward }
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -287,7 +311,7 @@ fun DiscoverSearchSheet(
                 keyboardActions = KeyboardActions(
                     onGo = {
                         when {
-                            isUrl -> onOpenDirectUrl(query)
+                            isUrl -> onOpenDirectUrl(FaviconManager.normalizeUrl(query) ?: query)
                             query.isNotBlank() -> onSearchWeb(query)
                         }
                     }
@@ -387,6 +411,7 @@ fun DiscoverSearchSheet(
                 }
             } else {
                 LazyColumn(
+                    state = listState,
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.weight(1f, fill = false)
                 ) {
@@ -443,6 +468,13 @@ fun DiscoverSearchSheet(
     }
 }
 
+private fun m3SiteMenuRowShape(index: Int, count: Int): Shape = when {
+    count <= 1 -> RoundedCornerShape(18.dp)
+    index == 0 -> RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 6.dp, bottomEnd = 6.dp)
+    index == count - 1 -> RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 18.dp, bottomEnd = 18.dp)
+    else -> RoundedCornerShape(6.dp)
+}
+
 @Composable
 fun WebsiteContextDialog(
     site: DiscoverSite,
@@ -459,120 +491,241 @@ fun WebsiteContextDialog(
     onDismiss: () -> Unit
 ) {
     val host = site.host ?: site.url
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(26.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            contentColor = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.fillMaxWidth()
+    val motion = LocalMotionConfig.current
+    val haptics = rememberExpressiveHaptics()
+    val enterProgress = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var isDismissing by remember { mutableStateOf(false) }
+
+    fun animateDismiss(after: () -> Unit = onDismiss) {
+        if (isDismissing) return
+        isDismissing = true
+        scope.launch {
+            enterProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = if (motion.responsiveMotion) 110 else 60)
+            )
+            after()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        enterProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = if (motion.responsiveMotion) {
+                spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium)
+            } else {
+                tween(durationMillis = 120)
+            }
+        )
+    }
+
+    Dialog(
+        onDismissRequest = { animateDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        ClearDialogBlur()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { animateDismiss() }
+                ),
+            contentAlignment = Alignment.Center
         ) {
-            Column(modifier = Modifier.padding(vertical = 12.dp)) {
-                Row(
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                shadowElevation = 10.dp,
+                tonalElevation = 0.dp,
+                modifier = Modifier
+                    .padding(horizontal = 24.dp)
+                    .widthIn(min = 256.dp, max = 300.dp)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        val p = enterProgress.value.coerceIn(0f, 1.08f)
+                        scaleX = 0.90f + 0.10f * p
+                        scaleY = 0.90f + 0.10f * p
+                        alpha = enterProgress.value.coerceIn(0f, 1f)
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .padding(14.dp)
                 ) {
-                    SiteFaviconBadge(
-                        title = site.title,
-                        host = host,
-                        favicon = favicon,
-                        size = 44.dp,
-                        shape = CircleShape,
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
-                    )
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = site.title,
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = host,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
-
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-
-                ContextMenuRow(Icons.AutoMirrored.Rounded.OpenInNew, "Open in browser", onClick = onOpen)
-                ContextMenuRow(Icons.Outlined.Edit, "Edit website", onClick = onEdit)
-                ContextMenuRow(Icons.Rounded.Refresh, "Refresh icon", onClick = onRefreshIcon)
-                ContextMenuRow(Icons.Rounded.ContentCopy, "Copy link", onClick = onCopyUrl)
-
-                if (canMoveLeft || canMoveRight) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 14.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(start = 4.dp, end = 4.dp, top = 2.dp, bottom = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        if (canMoveLeft) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable(onClick = onMoveLeft)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
+                        SiteFaviconBadge(
+                            title = site.title,
+                            host = host,
+                            favicon = favicon,
+                            size = 44.dp,
+                            shape = CircleShape,
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerLowest
+                        )
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = site.title,
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp, fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = host,
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        ContextMenuRow(
+                            icon = Icons.AutoMirrored.Rounded.OpenInNew,
+                            label = "Open in browser",
+                            shape = m3SiteMenuRowShape(0, 4),
+                            onClick = onOpen
+                        )
+                        ContextMenuRow(
+                            icon = Icons.Outlined.Edit,
+                            label = "Edit website",
+                            shape = m3SiteMenuRowShape(1, 4),
+                            onClick = onEdit
+                        )
+                        ContextMenuRow(
+                            icon = Icons.Rounded.Refresh,
+                            label = "Refresh icon",
+                            shape = m3SiteMenuRowShape(2, 4),
+                            onClick = onRefreshIcon
+                        )
+                        ContextMenuRow(
+                            icon = Icons.Rounded.ContentCopy,
+                            label = "Copy link",
+                            shape = m3SiteMenuRowShape(3, 4),
+                            onClick = onCopyUrl
+                        )
+                    }
+
+                    if (canMoveLeft || canMoveRight) {
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            if (canMoveLeft) {
+                                val leftShape = if (canMoveRight) {
+                                    RoundedCornerShape(topStart = 18.dp, bottomStart = 18.dp, topEnd = 6.dp, bottomEnd = 6.dp)
+                                } else RoundedCornerShape(18.dp)
+                                val leftInteraction = remember { MutableInteractionSource() }
+                                val leftPressed by leftInteraction.collectIsPressedAsState()
+                                val leftScale by animateFloatAsState(
+                                    targetValue = if (leftPressed) 0.95f else 1f,
+                                    animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                    label = "siteMoveLeftScale"
+                                )
+                                Surface(
+                                    shape = leftShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    tonalElevation = 0.dp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .graphicsLayer {
+                                            scaleX = leftScale
+                                            scaleY = leftScale
+                                        }
+                                        .clip(leftShape)
+                                        .clickable(
+                                            interactionSource = leftInteraction,
+                                            indication = ripple(bounded = true)
+                                        ) {
+                                            haptics.tick()
+                                            onMoveLeft()
+                                        }
                                 ) {
-                                    Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Move left", style = MaterialTheme.typography.labelMedium)
+                                    Row(
+                                        modifier = Modifier.padding(vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Move left", style = MaterialTheme.typography.labelMedium)
+                                    }
                                 }
                             }
-                        }
-                        if (canMoveRight) {
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                                contentColor = MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .clickable(onClick = onMoveRight)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
+                            if (canMoveRight) {
+                                val rightShape = if (canMoveLeft) {
+                                    RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp, topEnd = 18.dp, bottomEnd = 18.dp)
+                                } else RoundedCornerShape(18.dp)
+                                val rightInteraction = remember { MutableInteractionSource() }
+                                val rightPressed by rightInteraction.collectIsPressedAsState()
+                                val rightScale by animateFloatAsState(
+                                    targetValue = if (rightPressed) 0.95f else 1f,
+                                    animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                    label = "siteMoveRightScale"
+                                )
+                                Surface(
+                                    shape = rightShape,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    contentColor = MaterialTheme.colorScheme.onSurface,
+                                    tonalElevation = 0.dp,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .graphicsLayer {
+                                            scaleX = rightScale
+                                            scaleY = rightScale
+                                        }
+                                        .clip(rightShape)
+                                        .clickable(
+                                            interactionSource = rightInteraction,
+                                            indication = ripple(bounded = true)
+                                        ) {
+                                            haptics.tick()
+                                            onMoveRight()
+                                        }
                                 ) {
-                                    Text("Move right", style = MaterialTheme.typography.labelMedium)
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Row(
+                                        modifier = Modifier.padding(vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Move right", style = MaterialTheme.typography.labelMedium)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    }
                                 }
                             }
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    ContextMenuRow(
+                        icon = Icons.Outlined.DeleteOutline,
+                        label = "Remove website",
+                        shape = m3SiteMenuRowShape(0, 1),
+                        containerColor = MaterialTheme.colorScheme.errorContainer,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        onClick = onDelete
+                    )
                 }
-
-                HorizontalDivider(
-                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-
-                ContextMenuRow(
-                    icon = Icons.Outlined.DeleteOutline,
-                    label = "Remove website",
-                    tint = MaterialTheme.colorScheme.error,
-                    onClick = onDelete
-                )
             }
         }
     }
@@ -582,26 +735,53 @@ fun WebsiteContextDialog(
 private fun ContextMenuRow(
     icon: ImageVector,
     label: String,
+    shape: Shape = RoundedCornerShape(16.dp),
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainer,
     tint: Color = MaterialTheme.colorScheme.onSurface,
     onClick: () -> Unit
 ) {
+    val motion = LocalMotionConfig.current
     val haptics = rememberExpressiveHaptics()
-    Row(
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed) 0.965f else 1f,
+        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+        label = "siteCtxRowScale_$label"
+    )
+    Surface(
+        shape = shape,
+        color = containerColor,
+        contentColor = tint,
+        tonalElevation = 0.dp,
         modifier = Modifier
             .fillMaxWidth()
-            .clickable {
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(bounded = true)
+            ) {
                 haptics.tick()
                 onClick()
             }
-            .padding(horizontal = 20.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
-        Spacer(modifier = Modifier.width(14.dp))
-        Text(
-            text = label,
-            style = MaterialTheme.typography.bodyLarge.copy(fontSize = 15.5.sp),
-            color = tint
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(imageVector = icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+            Spacer(modifier = Modifier.width(12.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.5.sp, fontWeight = FontWeight.Medium),
+                color = tint
+            )
+        }
     }
 }

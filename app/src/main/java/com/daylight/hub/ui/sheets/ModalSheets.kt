@@ -3,6 +3,7 @@ package com.daylight.hub.ui.sheets
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.Spring
@@ -97,6 +98,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -138,6 +140,7 @@ import com.daylight.hub.data.QuickActionSlot
 import com.daylight.hub.data.QuickActionType
 import com.daylight.hub.data.SettingsDestination
 import com.daylight.hub.data.WidgetProviderItem
+import com.daylight.hub.ui.components.ClearDialogBlur
 import com.daylight.hub.ui.components.CrispMotion
 import com.daylight.hub.ui.components.DaylightSheetOverlay
 import com.daylight.hub.ui.components.ExpressivePillButton
@@ -153,6 +156,7 @@ import com.daylight.hub.ui.theme.LocalDaylightColors
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 @Composable
@@ -320,37 +324,55 @@ fun SettingsSearchSheet(
                     .focusRequester(focusRequester)
             )
             Spacer(modifier = Modifier.height(12.dp))
-            LazyColumn(
-                state = listState,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-                modifier = Modifier.weight(1f, fill = false)
-            ) {
-                items(results, key = { it.name }) { item ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(16.dp))
-                            .clickable { onSelectDestination(item) }
-                            .padding(horizontal = 14.dp, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = item.subtitle,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+            if (results.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "No matching settings",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                    modifier = Modifier.weight(1f, fill = false)
+                ) {
+                    items(results, key = { it.name }) { item ->
+                        val idx = results.indexOf(item)
+                        val rowShape = m3StackShape(isFirst = idx == 0, isLast = idx == results.lastIndex)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(rowShape)
+                                .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                .clickable { onSelectDestination(item) }
+                                .padding(horizontal = 16.dp, vertical = 13.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.title,
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = item.subtitle,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Icon(
+                                imageVector = Icons.Rounded.ChevronRight,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        Icon(
-                            imageVector = Icons.Rounded.ChevronRight,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
             }
@@ -395,11 +417,26 @@ fun AppContextMenuDialog(
     val motion = LocalMotionConfig.current
     val haptics = rememberExpressiveHaptics()
     var result by remember(app.packageName) { mutableStateOf(AppShortcutsResult()) }
+    var shortcutsLoading by remember(app.packageName) { mutableStateOf(true) }
     var showWidgetOptions by remember(app.packageName) { mutableStateOf(false) }
-    var appWidgets by remember(app.packageName) { mutableStateOf<List<WidgetProviderItem>>(emptyList()) }
-    var widgetsLoading by remember(app.packageName) { mutableStateOf(false) }
-    var widgetsLoaded by remember(app.packageName) { mutableStateOf(false) }
+    var appWidgets by remember(app.packageName, appWidgetManager) { mutableStateOf<List<WidgetProviderItem>>(emptyList()) }
+    var widgetsLoading by remember(app.packageName, appWidgetManager) { mutableStateOf(false) }
+    var widgetsLoaded by remember(app.packageName, appWidgetManager) { mutableStateOf(false) }
     val enterProgress = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var isDismissing by remember { mutableStateOf(false) }
+
+    fun animateDismiss(after: () -> Unit = onDismiss) {
+        if (isDismissing) return
+        isDismissing = true
+        scope.launch {
+            enterProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = if (motion.responsiveMotion) 110 else 60)
+            )
+            after()
+        }
+    }
 
     val appVersion = remember(app.packageName) {
         runCatching {
@@ -429,9 +466,11 @@ fun AppContextMenuDialog(
     }
 
     LaunchedEffect(app.packageName) {
+        shortcutsLoading = true
         result = withContext(Dispatchers.IO) {
             DeviceHelper.loadAppShortcuts(context, app.packageName)
         }
+        shortcutsLoading = false
     }
 
     LaunchedEffect(showWidgetOptions, app.packageName, appWidgetManager) {
@@ -452,17 +491,18 @@ fun AppContextMenuDialog(
 
     Dialog(
         onDismissRequest = {
-            if (showWidgetOptions) showWidgetOptions = false else onDismiss()
+            if (showWidgetOptions) showWidgetOptions = false else animateDismiss()
         },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        ClearDialogBlur()
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismiss
+                    onClick = { animateDismiss() }
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -513,11 +553,22 @@ fun AppContextMenuDialog(
                                     .padding(start = 2.dp, end = 2.dp, top = 2.dp, bottom = 12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
+                                val iconBtnInteraction = remember { MutableInteractionSource() }
+                                val iconBtnPressed by iconBtnInteraction.collectIsPressedAsState()
+                                val iconBtnScale by animateFloatAsState(
+                                    targetValue = if (iconBtnPressed) 0.92f else 1f,
+                                    animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                    label = "ctxIconBtnScale"
+                                )
                                 Box(
                                     modifier = Modifier
                                         .size(50.dp)
+                                        .graphicsLayer {
+                                            scaleX = iconBtnScale
+                                            scaleY = iconBtnScale
+                                        }
                                         .clickable(
-                                            interactionSource = remember { MutableInteractionSource() },
+                                            interactionSource = iconBtnInteraction,
                                             indication = null
                                         ) {
                                             haptics.tick()
@@ -618,112 +669,143 @@ fun AppContextMenuDialog(
                             }
 
                             // Middle: Material You stacked rounded shortcut cards (no border, no dividers)
-                            when {
-                                result.shortcuts.isNotEmpty() -> {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(max = 216.dp)
-                                            .verticalScroll(rememberScrollState()),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                                    ) {
-                                        result.shortcuts.forEachIndexed { idx, shortcut ->
-                                            val rowShape = m3MenuRowShape(idx, result.shortcuts.size)
-                                            ContextMenuCardRow(
-                                                shape = rowShape,
-                                                label = "ctxShortcutScale_$idx",
-                                                onClick = {
-                                                    haptics.tick()
-                                                    onLaunchShortcut(shortcut)
-                                                }
+                            AnimatedContent(
+                                targetState = when {
+                                    shortcutsLoading -> 0
+                                    result.shortcuts.isNotEmpty() -> 1
+                                    !result.hasHostPermission -> 2
+                                    else -> 3
+                                },
+                                transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                                label = "ctxShortcutsState"
+                            ) { stateKey ->
+                                when (stateKey) {
+                                    0 -> {
+                                        Surface(
+                                            shape = m3MenuRowShape(0, 1),
+                                            color = MaterialTheme.colorScheme.surfaceContainer,
+                                            tonalElevation = 0.dp,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 20.dp),
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(30.dp)
-                                                        .clip(CircleShape)
-                                                        .background(MaterialTheme.colorScheme.primaryContainer),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    if (shortcut.iconBitmap != null) {
-                                                        Image(
-                                                            bitmap = shortcut.iconBitmap,
-                                                            contentDescription = shortcut.label,
-                                                            contentScale = ContentScale.Crop,
-                                                            modifier = Modifier.size(30.dp)
-                                                        )
-                                                    } else {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Apps,
-                                                            contentDescription = null,
-                                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                            modifier = Modifier.size(16.dp)
-                                                        )
-                                                    }
-                                                }
-                                                Spacer(modifier = Modifier.width(10.dp))
-                                                Text(
-                                                    text = shortcut.label,
-                                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                                        fontSize = 13.5.sp,
-                                                        fontWeight = FontWeight.Medium
-                                                    ),
-                                                    color = MaterialTheme.colorScheme.onSurface,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp
                                                 )
                                             }
                                         }
                                     }
-                                }
-                                !result.hasHostPermission -> {
-                                    Surface(
-                                        shape = m3MenuRowShape(0, 1),
-                                        color = MaterialTheme.colorScheme.primaryContainer,
-                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        tonalElevation = 0.dp,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(m3MenuRowShape(0, 1))
-                                            .clickable {
-                                                haptics.tick()
-                                                onSetDefaultLauncher()
-                                            }
-                                    ) {
-                                        Box(
+                                    1 -> {
+                                        Column(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 16.dp),
-                                            contentAlignment = Alignment.Center
+                                                .heightIn(max = 216.dp)
+                                                .verticalScroll(rememberScrollState()),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
                                         ) {
-                                            Text(
-                                                text = "Set as default launcher for shortcuts",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                textAlign = TextAlign.Center
-                                            )
+                                            result.shortcuts.forEachIndexed { idx, shortcut ->
+                                                val rowShape = m3MenuRowShape(idx, result.shortcuts.size)
+                                                ContextMenuCardRow(
+                                                    shape = rowShape,
+                                                    label = "ctxShortcutScale_$idx",
+                                                    onClick = {
+                                                        haptics.tick()
+                                                        onLaunchShortcut(shortcut)
+                                                    }
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(30.dp)
+                                                            .clip(CircleShape)
+                                                            .background(MaterialTheme.colorScheme.primaryContainer),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        if (shortcut.iconBitmap != null) {
+                                                            Image(
+                                                                bitmap = shortcut.iconBitmap,
+                                                                contentDescription = shortcut.label,
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier.size(30.dp)
+                                                            )
+                                                        } else {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Apps,
+                                                                contentDescription = null,
+                                                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                    Spacer(modifier = Modifier.width(10.dp))
+                                                    Text(
+                                                        text = shortcut.label,
+                                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                                            fontSize = 13.5.sp,
+                                                            fontWeight = FontWeight.Medium
+                                                        ),
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
-                                }
-                                else -> {
-                                    Surface(
-                                        shape = m3MenuRowShape(0, 1),
-                                        color = MaterialTheme.colorScheme.surfaceContainer,
-                                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        tonalElevation = 0.dp,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Box(
+                                    2 -> {
+                                        Surface(
+                                            shape = m3MenuRowShape(0, 1),
+                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            tonalElevation = 0.dp,
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(vertical = 22.dp),
-                                            contentAlignment = Alignment.Center
+                                                .clip(m3MenuRowShape(0, 1))
+                                                .clickable {
+                                                    haptics.tick()
+                                                    onSetDefaultLauncher()
+                                                }
                                         ) {
-                                            Text(
-                                                text = "No shortcuts",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(horizontal = 14.dp, vertical = 16.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "Set as default launcher for shortcuts",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    textAlign = TextAlign.Center
+                                                )
+                                            }
+                                        }
+                                    }
+                                    else -> {
+                                        Surface(
+                                            shape = m3MenuRowShape(0, 1),
+                                            color = MaterialTheme.colorScheme.surfaceContainer,
+                                            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            tonalElevation = 0.dp,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 22.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = "No shortcuts",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -935,111 +1017,142 @@ fun AppContextMenuDialog(
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.padding(start = 6.dp)
                                     )
-                                    when {
-                                        result.shortcuts.isNotEmpty() -> {
-                                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                result.shortcuts.forEachIndexed { idx, shortcut ->
-                                                    ContextMenuCardRow(
-                                                        shape = m3MenuRowShape(idx, result.shortcuts.size),
-                                                        label = "ctxAddSc_$idx",
-                                                        onClick = {
-                                                            haptics.confirm()
-                                                            onAddShortcutWidget(shortcut)
-                                                        }
+                                    AnimatedContent(
+                                        targetState = when {
+                                            shortcutsLoading -> 0
+                                            result.shortcuts.isNotEmpty() -> 1
+                                            !result.hasHostPermission -> 2
+                                            else -> 3
+                                        },
+                                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                                        label = "ctxPickerShortcutsState"
+                                    ) { stateKey ->
+                                        when (stateKey) {
+                                            0 -> {
+                                                Surface(
+                                                    shape = m3MenuRowShape(0, 1),
+                                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                                    tonalElevation = 0.dp,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 12.dp),
+                                                        contentAlignment = Alignment.Center
                                                     ) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .size(30.dp)
-                                                                .clip(CircleShape)
-                                                                .background(MaterialTheme.colorScheme.primaryContainer),
-                                                            contentAlignment = Alignment.Center
-                                                        ) {
-                                                            if (shortcut.iconBitmap != null) {
-                                                                Image(
-                                                                    bitmap = shortcut.iconBitmap,
-                                                                    contentDescription = shortcut.label,
-                                                                    contentScale = ContentScale.Crop,
-                                                                    modifier = Modifier.size(30.dp)
-                                                                )
-                                                            } else {
-                                                                Icon(
-                                                                    imageVector = Icons.Rounded.Apps,
-                                                                    contentDescription = null,
-                                                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                                    modifier = Modifier.size(16.dp)
-                                                                )
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(18.dp),
+                                                            strokeWidth = 2.dp
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            1 -> {
+                                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    result.shortcuts.forEachIndexed { idx, shortcut ->
+                                                        ContextMenuCardRow(
+                                                            shape = m3MenuRowShape(idx, result.shortcuts.size),
+                                                            label = "ctxAddSc_$idx",
+                                                            onClick = {
+                                                                haptics.confirm()
+                                                                onAddShortcutWidget(shortcut)
                                                             }
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(30.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(MaterialTheme.colorScheme.primaryContainer),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                if (shortcut.iconBitmap != null) {
+                                                                    Image(
+                                                                        bitmap = shortcut.iconBitmap,
+                                                                        contentDescription = shortcut.label,
+                                                                        contentScale = ContentScale.Crop,
+                                                                        modifier = Modifier.size(30.dp)
+                                                                    )
+                                                                } else {
+                                                                    Icon(
+                                                                        imageVector = Icons.Rounded.Apps,
+                                                                        contentDescription = null,
+                                                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                                        modifier = Modifier.size(16.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                            Spacer(modifier = Modifier.width(10.dp))
+                                                            Text(
+                                                                text = shortcut.label,
+                                                                style = MaterialTheme.typography.bodyMedium.copy(
+                                                                    fontSize = 13.5.sp,
+                                                                    fontWeight = FontWeight.Medium
+                                                                ),
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Add,
+                                                                contentDescription = "Add shortcut",
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
                                                         }
-                                                        Spacer(modifier = Modifier.width(10.dp))
+                                                    }
+                                                }
+                                            }
+                                            2 -> {
+                                                Surface(
+                                                    shape = m3MenuRowShape(0, 1),
+                                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                    tonalElevation = 0.dp,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .clip(m3MenuRowShape(0, 1))
+                                                        .clickable {
+                                                            haptics.tick()
+                                                            onSetDefaultLauncher()
+                                                        }
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
                                                         Text(
-                                                            text = shortcut.label,
-                                                            style = MaterialTheme.typography.bodyMedium.copy(
-                                                                fontSize = 13.5.sp,
-                                                                fontWeight = FontWeight.Medium
-                                                            ),
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Add,
-                                                            contentDescription = "Add shortcut",
-                                                            tint = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.size(18.dp)
+                                                            text = "Set as default launcher for shortcuts",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                            textAlign = TextAlign.Center
                                                         )
                                                     }
                                                 }
                                             }
-                                        }
-                                        !result.hasHostPermission -> {
-                                            Surface(
-                                                shape = m3MenuRowShape(0, 1),
-                                                color = MaterialTheme.colorScheme.primaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                tonalElevation = 0.dp,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .clip(m3MenuRowShape(0, 1))
-                                                    .clickable {
-                                                        haptics.tick()
-                                                        onSetDefaultLauncher()
+                                            else -> {
+                                                Surface(
+                                                    shape = m3MenuRowShape(0, 1),
+                                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    tonalElevation = 0.dp,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 12.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = "No shortcuts available",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                                        )
                                                     }
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = "Set as default launcher for shortcuts",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                        textAlign = TextAlign.Center
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        else -> {
-                                            Surface(
-                                                shape = m3MenuRowShape(0, 1),
-                                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                tonalElevation = 0.dp,
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(vertical = 12.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = "No shortcuts available",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                                                    )
                                                 }
                                             }
                                         }
@@ -1058,122 +1171,132 @@ fun AppContextMenuDialog(
                                         color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.padding(start = 6.dp)
                                     )
-                                    when {
-                                        widgetsLoading || !widgetsLoaded -> {
-                                            Surface(
-                                                shape = m3MenuRowShape(0, 1),
-                                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                                tonalElevation = 0.dp,
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(vertical = 14.dp),
-                                                    contentAlignment = Alignment.Center
+                                    AnimatedContent(
+                                        targetState = when {
+                                            widgetsLoading || !widgetsLoaded -> 0
+                                            appWidgets.isEmpty() -> 1
+                                            else -> 2
+                                        },
+                                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                                        label = "ctxPickerWidgetsState"
+                                    ) { stateKey ->
+                                        when (stateKey) {
+                                            0 -> {
+                                                Surface(
+                                                    shape = m3MenuRowShape(0, 1),
+                                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                                    tonalElevation = 0.dp,
+                                                    modifier = Modifier.fillMaxWidth()
                                                 ) {
-                                                    CircularProgressIndicator(
-                                                        modifier = Modifier.size(18.dp),
-                                                        strokeWidth = 2.dp
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        appWidgets.isEmpty() -> {
-                                            Surface(
-                                                shape = m3MenuRowShape(0, 1),
-                                                color = MaterialTheme.colorScheme.surfaceContainer,
-                                                contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                tonalElevation = 0.dp,
-                                                modifier = Modifier.fillMaxWidth()
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(vertical = 12.dp),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Text(
-                                                        text = "No app widgets available",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        else -> {
-                                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                                appWidgets.forEachIndexed { idx, item ->
-                                                    ContextMenuCardRow(
-                                                        shape = m3MenuRowShape(idx, appWidgets.size),
-                                                        label = "ctxAddWidget_$idx",
-                                                        onClick = {
-                                                            haptics.confirm()
-                                                            onAddSystemWidget(item)
-                                                        }
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 14.dp),
+                                                        contentAlignment = Alignment.Center
                                                     ) {
-                                                        Box(
-                                                            modifier = Modifier
-                                                                .width(52.dp)
-                                                                .height(38.dp)
-                                                                .clip(RoundedCornerShape(10.dp))
-                                                                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
-                                                            contentAlignment = Alignment.Center
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(18.dp),
+                                                            strokeWidth = 2.dp
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            1 -> {
+                                                Surface(
+                                                    shape = m3MenuRowShape(0, 1),
+                                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                    tonalElevation = 0.dp,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(vertical = 12.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = "No app widgets available",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            else -> {
+                                                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                                    appWidgets.forEachIndexed { idx, item ->
+                                                        ContextMenuCardRow(
+                                                            shape = m3MenuRowShape(idx, appWidgets.size),
+                                                            label = "ctxAddWidget_$idx",
+                                                            onClick = {
+                                                                haptics.confirm()
+                                                                onAddSystemWidget(item)
+                                                            }
                                                         ) {
-                                                            when {
-                                                                item.previewBitmap != null -> {
-                                                                    Image(
-                                                                        bitmap = item.previewBitmap,
-                                                                        contentDescription = item.label,
-                                                                        contentScale = ContentScale.Fit,
-                                                                        modifier = Modifier
-                                                                            .fillMaxSize()
-                                                                            .padding(2.dp)
-                                                                    )
-                                                                }
-                                                                item.iconBitmap != null -> {
-                                                                    Image(
-                                                                        bitmap = item.iconBitmap,
-                                                                        contentDescription = item.label,
-                                                                        contentScale = ContentScale.Fit,
-                                                                        modifier = Modifier.size(26.dp)
-                                                                    )
-                                                                }
-                                                                else -> {
-                                                                    Icon(
-                                                                        imageVector = Icons.Outlined.Widgets,
-                                                                        contentDescription = null,
-                                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                        modifier = Modifier.size(18.dp)
-                                                                    )
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .width(52.dp)
+                                                                    .height(38.dp)
+                                                                    .clip(RoundedCornerShape(10.dp))
+                                                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                when {
+                                                                    item.previewBitmap != null -> {
+                                                                        Image(
+                                                                            bitmap = item.previewBitmap,
+                                                                            contentDescription = item.label,
+                                                                            contentScale = ContentScale.Fit,
+                                                                            modifier = Modifier
+                                                                                .fillMaxSize()
+                                                                                .padding(2.dp)
+                                                                        )
+                                                                    }
+                                                                    item.iconBitmap != null -> {
+                                                                        Image(
+                                                                            bitmap = item.iconBitmap,
+                                                                            contentDescription = item.label,
+                                                                            contentScale = ContentScale.Fit,
+                                                                            modifier = Modifier.size(26.dp)
+                                                                        )
+                                                                    }
+                                                                    else -> {
+                                                                        Icon(
+                                                                            imageVector = Icons.Outlined.Widgets,
+                                                                            contentDescription = null,
+                                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                            modifier = Modifier.size(18.dp)
+                                                                        )
+                                                                    }
                                                                 }
                                                             }
-                                                        }
-                                                        Spacer(modifier = Modifier.width(10.dp))
-                                                        Column(modifier = Modifier.weight(1f)) {
-                                                            Text(
-                                                                text = item.label,
-                                                                style = MaterialTheme.typography.bodyMedium.copy(
-                                                                    fontSize = 13.sp,
-                                                                    fontWeight = FontWeight.Medium
-                                                                ),
-                                                                color = MaterialTheme.colorScheme.onSurface,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
+                                                            Spacer(modifier = Modifier.width(10.dp))
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = item.label,
+                                                                    style = MaterialTheme.typography.bodyMedium.copy(
+                                                                        fontSize = 13.sp,
+                                                                        fontWeight = FontWeight.Medium
+                                                                    ),
+                                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                Text(
+                                                                    text = "${item.spanX} × ${item.spanY}",
+                                                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                    maxLines = 1
+                                                                )
+                                                            }
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Add,
+                                                                contentDescription = "Add widget",
+                                                                tint = MaterialTheme.colorScheme.primary,
+                                                                modifier = Modifier.size(18.dp)
                                                             )
-                                                            Text(
-                                                                text = "${item.spanX} × ${item.spanY}",
-                                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                maxLines = 1
-                                                            )
                                                         }
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.Add,
-                                                            contentDescription = "Add widget",
-                                                            tint = MaterialTheme.colorScheme.primary,
-                                                            modifier = Modifier.size(18.dp)
-                                                        )
                                                     }
                                                 }
                                             }
@@ -1397,30 +1520,38 @@ fun HiddenAppsSheet(
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(14.dp))
-            if (hiddenList.isEmpty()) {
-                Text(
-                    text = "No apps are currently hidden.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(vertical = 24.dp)
-                )
-            } else {
-                LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(hiddenList, key = { it.packageName }) { app ->
-                        val label = customLabels[app.packageName] ?: app.label
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(MaterialTheme.colorScheme.surfaceContainer)
-                                .padding(horizontal = 14.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            FullAppIcon(bitmap = app.iconBitmap, fallbackLabel = label, iconShape = iconShape, size = 38.dp)
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            IconButton(onClick = { onUnhide(app.packageName) }) {
-                                Icon(Icons.Rounded.Visibility, contentDescription = "Unhide", tint = MaterialTheme.colorScheme.primary)
+            AnimatedContent(
+                targetState = hiddenList.isEmpty(),
+                transitionSpec = { fadeIn(tween(160)) togetherWith fadeOut(tween(110)) },
+                label = "hiddenAppsEmptyOrList"
+            ) { isEmpty ->
+                if (isEmpty) {
+                    Text(
+                        text = "No apps are currently hidden.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 24.dp)
+                    )
+                } else {
+                    LazyColumn(state = listState, verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        itemsIndexed(hiddenList, key = { _, it -> it.packageName }) { idx, app ->
+                            val label = customLabels[app.packageName] ?: app.label
+                            val rowShape = m3StackShape(isFirst = idx == 0, isLast = idx == hiddenList.lastIndex)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem()
+                                    .clip(rowShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                FullAppIcon(bitmap = app.iconBitmap, fallbackLabel = label, iconShape = iconShape, size = 38.dp)
+                                Spacer(modifier = Modifier.width(12.dp))
+                                Text(label, style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                IconButton(onClick = { onUnhide(app.packageName) }) {
+                                    Icon(Icons.Rounded.Visibility, contentDescription = "Unhide", tint = MaterialTheme.colorScheme.primary)
+                                }
                             }
                         }
                     }
@@ -1448,7 +1579,16 @@ fun WidgetPickerSheet(
     val haptics = rememberExpressiveHaptics()
     var query by remember { mutableStateOf("") }
     val expandedApps = remember { mutableStateMapOf<String, Boolean>() }
+    val collapsedDuringSearch = remember { mutableStateMapOf<String, Boolean>() }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(query) {
+        collapsedDuringSearch.clear()
+    }
+
+    val appIconMap = remember(state.installedApps) {
+        state.installedApps.associate { it.packageName to it.iconBitmap }
+    }
 
     val filteredGroups = remember(state.widgetGroups, query) {
         if (query.isBlank()) state.widgetGroups
@@ -1497,227 +1637,276 @@ fun WidgetPickerSheet(
                 modifier = Modifier.fillMaxWidth()
             )
             Spacer(modifier = Modifier.height(12.dp))
-            if (state.isLoadingWidgets) {
-                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    CircularProgressIndicator(strokeWidth = 3.dp)
-                }
-            } else if (filteredGroups.isEmpty()) {
-                Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                    Text(
-                        text = "No matching widgets found",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            } else {
-                LazyColumn(
-                    state = listState,
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                    contentPadding = PaddingValues(bottom = 16.dp),
-                    modifier = Modifier.fillMaxWidth().weight(1f)
-                ) {
-                    filteredGroups.forEachIndexed { groupIdx, group ->
-                        val isExpanded = if (query.isNotBlank()) true else (expandedApps[group.appPackage] == true)
-                        val isFirstGroup = groupIdx == 0
-                        val isLastGroup = groupIdx == filteredGroups.lastIndex
-                        item(key = "hdr_${group.appPackage}", contentType = "widgetGroupHdr") {
-                            val headerShape = m3StackShape(
-                                isFirst = isFirstGroup,
-                                isLast = !isExpanded && isLastGroup
-                            )
-                            val hdrInteraction = remember { MutableInteractionSource() }
-                            val hdrPressed by hdrInteraction.collectIsPressedAsState()
-                            val hdrScale by animateFloatAsState(
-                                targetValue = if (hdrPressed) 0.975f else 1f,
-                                animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
-                                label = "widgetGrpScale_${group.appPackage}"
-                            )
-                            val hdrContainer = if (isExpanded) {
-                                MaterialTheme.colorScheme.secondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainerHigh
-                            }
-                            val hdrContent = if (isExpanded) {
-                                MaterialTheme.colorScheme.onSecondaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
-                            val hdrSubtitle = if (isExpanded) {
-                                MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant
-                            }
-                            Surface(
-                                shape = headerShape,
-                                color = hdrContainer.copy(alpha = 1f),
-                                contentColor = hdrContent,
-                                tonalElevation = 0.dp,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .graphicsLayer {
-                                        scaleX = hdrScale
-                                        scaleY = hdrScale
-                                    }
-                                    .clip(headerShape)
-                                    .clickable(
-                                        interactionSource = hdrInteraction,
-                                        indication = ripple(bounded = true)
-                                    ) {
-                                        haptics.tick()
-                                        expandedApps[group.appPackage] = !isExpanded
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 16.dp, vertical = 13.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    FullAppIcon(
-                                        bitmap = group.appIconBitmap,
-                                        fallbackLabel = group.appLabel,
-                                        iconShape = state.appIconShape,
-                                        size = 40.dp
-                                    )
-                                    Spacer(modifier = Modifier.width(14.dp))
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = group.appLabel,
-                                            style = MaterialTheme.typography.bodyLarge.copy(
-                                                fontSize = 15.5.sp,
-                                                fontWeight = FontWeight.Medium
-                                            ),
-                                            color = hdrContent,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = if (group.widgets.size == 1) "1 widget" else "${group.widgets.size} widgets",
-                                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                                            color = hdrSubtitle
-                                        )
-                                    }
-                                    Icon(
-                                        imageVector = if (isExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
-                                        contentDescription = null,
-                                        tint = hdrSubtitle,
-                                        modifier = Modifier.size(22.dp)
-                                    )
-                                }
-                            }
+            AnimatedContent(
+                targetState = when {
+                    state.isLoadingWidgets -> 0
+                    filteredGroups.isEmpty() -> 1
+                    else -> 2
+                },
+                transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(110)) },
+                label = "widgetPickerContent",
+                modifier = Modifier.fillMaxWidth().weight(1f)
+            ) { viewState ->
+                when (viewState) {
+                    0 -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(strokeWidth = 3.dp)
                         }
-                        if (isExpanded) {
-                            itemsIndexed(
-                                items = group.widgets,
-                                key = { _, it -> "w_${it.provider.flattenToShortString()}" },
-                                contentType = { _, _ -> "widgetPreview" }
-                            ) { wIdx, widgetItem ->
-                                val itemShape = m3StackShape(
-                                    isFirst = false,
-                                    isLast = isLastGroup && wIdx == group.widgets.lastIndex
-                                )
-                                val itemInteraction = remember { MutableInteractionSource() }
-                                val itemPressed by itemInteraction.collectIsPressedAsState()
-                                val itemScale by animateFloatAsState(
-                                    targetValue = if (itemPressed) 0.98f else 1f,
-                                    animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
-                                    label = "widgetItemScale_$wIdx"
-                                )
-                                Surface(
-                                    shape = itemShape,
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f),
-                                    contentColor = MaterialTheme.colorScheme.onSurface,
-                                    tonalElevation = 0.dp,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .graphicsLayer {
-                                            scaleX = itemScale
-                                            scaleY = itemScale
-                                        }
-                                        .clip(itemShape)
-                                        .clickable(
-                                            interactionSource = itemInteraction,
-                                            indication = ripple(bounded = true)
-                                        ) {
-                                            haptics.confirm()
-                                            onAddSystemWidget(widgetItem)
-                                        }
-                                ) {
-                                    Column(
+                    }
+                    1 -> {
+                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = "No matching widgets found",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    else -> {
+                        val isSearching = query.isNotBlank()
+                        LazyColumn(
+                            state = listState,
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                            contentPadding = PaddingValues(bottom = 16.dp),
+                            modifier = Modifier.fillMaxSize()
+                        ) {
+                            filteredGroups.forEachIndexed { groupIdx, group ->
+                                val isExpanded = if (isSearching) {
+                                    collapsedDuringSearch[group.appPackage] != true
+                                } else {
+                                    expandedApps[group.appPackage] == true
+                                }
+                                val isFirstGroup = groupIdx == 0
+                                val isLastGroup = groupIdx == filteredGroups.lastIndex
+                                item(key = "hdr_${group.appPackage}", contentType = "widgetGroupHdr") {
+                                    val headerShape = m3StackShape(
+                                        isFirst = isFirstGroup,
+                                        isLast = !isExpanded && isLastGroup
+                                    )
+                                    val hdrInteraction = remember { MutableInteractionSource() }
+                                    val hdrPressed by hdrInteraction.collectIsPressedAsState()
+                                    val hdrScale by animateFloatAsState(
+                                        targetValue = if (hdrPressed) 0.975f else 1f,
+                                        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                        label = "widgetGrpScale_${group.appPackage}"
+                                    )
+                                    val hdrContainer by animateColorAsState(
+                                        targetValue = if (isExpanded) {
+                                            MaterialTheme.colorScheme.secondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.surfaceContainerHigh
+                                        },
+                                        animationSpec = tween(180),
+                                        label = "widgetGrpBg_${group.appPackage}"
+                                    )
+                                    val hdrContent by animateColorAsState(
+                                        targetValue = if (isExpanded) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        animationSpec = tween(180),
+                                        label = "widgetGrpFg_${group.appPackage}"
+                                    )
+                                    val hdrSubtitle by animateColorAsState(
+                                        targetValue = if (isExpanded) {
+                                            MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.78f)
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
+                                        animationSpec = tween(180),
+                                        label = "widgetGrpSub_${group.appPackage}"
+                                    )
+                                    val chevronRotation by animateFloatAsState(
+                                        targetValue = if (isExpanded) 180f else 0f,
+                                        animationSpec = if (motion.responsiveMotion) {
+                                            spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow)
+                                        } else {
+                                            tween(140)
+                                        },
+                                        label = "widgetGrpChevron_${group.appPackage}"
+                                    )
+                                    Surface(
+                                        shape = headerShape,
+                                        color = hdrContainer.copy(alpha = 1f),
+                                        contentColor = hdrContent,
+                                        tonalElevation = 0.dp,
                                         modifier = Modifier
+                                            .animateItem()
                                             .fillMaxWidth()
-                                            .padding(12.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(108.dp)
-                                                .clip(RoundedCornerShape(16.dp))
-                                                .background(MaterialTheme.colorScheme.surfaceContainerLow),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            val preview = widgetItem.previewBitmap
-                                            if (preview != null) {
-                                                Image(
-                                                    bitmap = preview,
-                                                    contentDescription = widgetItem.label,
-                                                    contentScale = ContentScale.Fit,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(8.dp)
-                                                )
-                                            } else {
-                                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                    FullAppIcon(
-                                                        bitmap = widgetItem.iconBitmap,
-                                                        fallbackLabel = widgetItem.label,
-                                                        iconShape = state.appIconShape,
-                                                        size = 48.dp
-                                                    )
-                                                    Spacer(modifier = Modifier.height(6.dp))
-                                                    Text(
-                                                        text = "${widgetItem.spanX} × ${widgetItem.spanY}",
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
+                                            .graphicsLayer {
+                                                scaleX = hdrScale
+                                                scaleY = hdrScale
+                                            }
+                                            .clip(headerShape)
+                                            .clickable(
+                                                interactionSource = hdrInteraction,
+                                                indication = ripple(bounded = true)
+                                            ) {
+                                                haptics.tick()
+                                                if (isSearching) {
+                                                    collapsedDuringSearch[group.appPackage] = isExpanded
+                                                } else {
+                                                    expandedApps[group.appPackage] = !isExpanded
                                                 }
                                             }
-                                        }
-                                        Spacer(modifier = Modifier.height(10.dp))
+                                    ) {
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .padding(horizontal = 4.dp),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                                .padding(horizontal = 16.dp, vertical = 13.dp),
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
+                                            FullAppIcon(
+                                                bitmap = appIconMap[group.appPackage] ?: group.appIconBitmap,
+                                                fallbackLabel = group.appLabel,
+                                                iconShape = state.appIconShape,
+                                                size = 40.dp
+                                            )
+                                            Spacer(modifier = Modifier.width(14.dp))
                                             Column(modifier = Modifier.weight(1f)) {
                                                 Text(
-                                                    text = widgetItem.label,
-                                                    style = MaterialTheme.typography.bodyMedium.copy(
-                                                        fontWeight = FontWeight.SemiBold
+                                                    text = group.appLabel,
+                                                    style = MaterialTheme.typography.bodyLarge.copy(
+                                                        fontSize = 15.5.sp,
+                                                        fontWeight = FontWeight.Medium
                                                     ),
-                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    color = hdrContent,
                                                     maxLines = 1,
                                                     overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
-                                                    text = "${widgetItem.spanX} × ${widgetItem.spanY}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    text = if (group.widgets.size == 1) "1 widget" else "${group.widgets.size} widgets",
+                                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                                    color = hdrSubtitle
                                                 )
                                             }
-                                            Spacer(modifier = Modifier.width(10.dp))
-                                            ExpressivePillButton(
-                                                text = "Add",
-                                                onClick = {
+                                            Icon(
+                                                imageVector = Icons.Rounded.ExpandMore,
+                                                contentDescription = null,
+                                                tint = hdrSubtitle,
+                                                modifier = Modifier
+                                                    .size(22.dp)
+                                                    .graphicsLayer { rotationZ = chevronRotation }
+                                            )
+                                        }
+                                    }
+                                }
+                                if (isExpanded) {
+                                    itemsIndexed(
+                                        items = group.widgets,
+                                        key = { _, it -> "w_${it.provider.flattenToShortString()}" },
+                                        contentType = { _, _ -> "widgetPreview" }
+                                    ) { wIdx, widgetItem ->
+                                        val itemShape = m3StackShape(
+                                            isFirst = false,
+                                            isLast = isLastGroup && wIdx == group.widgets.lastIndex
+                                        )
+                                        val itemInteraction = remember { MutableInteractionSource() }
+                                        val itemPressed by itemInteraction.collectIsPressedAsState()
+                                        val itemScale by animateFloatAsState(
+                                            targetValue = if (itemPressed) 0.98f else 1f,
+                                            animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                            label = "widgetItemScale_$wIdx"
+                                        )
+                                        Surface(
+                                            shape = itemShape,
+                                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f),
+                                            contentColor = MaterialTheme.colorScheme.onSurface,
+                                            tonalElevation = 0.dp,
+                                            modifier = Modifier
+                                                .animateItem()
+                                                .fillMaxWidth()
+                                                .graphicsLayer {
+                                                    scaleX = itemScale
+                                                    scaleY = itemScale
+                                                }
+                                                .clip(itemShape)
+                                                .clickable(
+                                                    interactionSource = itemInteraction,
+                                                    indication = ripple(bounded = true)
+                                                ) {
                                                     haptics.confirm()
                                                     onAddSystemWidget(widgetItem)
-                                                },
-                                                containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)
-                                            )
+                                                }
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(12.dp)
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(108.dp)
+                                                        .clip(RoundedCornerShape(16.dp))
+                                                        .background(MaterialTheme.colorScheme.surfaceContainerLow),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    val preview = widgetItem.previewBitmap
+                                                    if (preview != null) {
+                                                        Image(
+                                                            bitmap = preview,
+                                                            contentDescription = widgetItem.label,
+                                                            contentScale = ContentScale.Fit,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .padding(8.dp)
+                                                        )
+                                                    } else {
+                                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                            FullAppIcon(
+                                                                bitmap = appIconMap[widgetItem.appPackage] ?: widgetItem.iconBitmap,
+                                                                fallbackLabel = widgetItem.label,
+                                                                iconShape = state.appIconShape,
+                                                                size = 48.dp
+                                                            )
+                                                            Spacer(modifier = Modifier.height(6.dp))
+                                                            Text(
+                                                                text = "${widgetItem.spanX} × ${widgetItem.spanY}",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                                Spacer(modifier = Modifier.height(10.dp))
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 4.dp),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    Column(modifier = Modifier.weight(1f)) {
+                                                        Text(
+                                                            text = widgetItem.label,
+                                                            style = MaterialTheme.typography.bodyMedium.copy(
+                                                                fontWeight = FontWeight.SemiBold
+                                                            ),
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis
+                                                        )
+                                                        Text(
+                                                            text = "${widgetItem.spanX} × ${widgetItem.spanY}",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.width(10.dp))
+                                                    ExpressivePillButton(
+                                                        text = "Add",
+                                                        onClick = {
+                                                            haptics.confirm()
+                                                            onAddSystemWidget(widgetItem)
+                                                        },
+                                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -1931,6 +2120,7 @@ fun SearchAppDrawerSheet(
 ) {
     val context = LocalContext.current
     val extra = LocalDaylightColors.current
+    val motion = LocalMotionConfig.current
     val haptics = rememberExpressiveHaptics()
     val density = LocalDensity.current
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
@@ -1958,14 +2148,17 @@ fun SearchAppDrawerSheet(
         }
     }
 
-    // Clear search & focus cleanly when drawer closes
+    // Clear search & focus cleanly when drawer closes (wait for slide-down so grid never flashes)
     LaunchedEffect(isOpen) {
         if (!isOpen) {
             focusManager.clearFocus(force = true)
             keyboard?.hide()
             menuApp = null
             renameTarget = null
-            if (query.isNotEmpty()) query = ""
+            if (query.isNotEmpty()) {
+                snapshotFlow { progress.value }.first { it <= 0.01f }
+                query = ""
+            }
         }
     }
 
@@ -2169,12 +2362,25 @@ fun SearchAppDrawerSheet(
                     ) {
                         items(visibleApps, key = { it.packageName }, contentType = { "app" }) { app ->
                             val shownLabel = state.customAppLabels[app.packageName] ?: app.label
+                            val tileInteraction = remember { MutableInteractionSource() }
+                            val tilePressed by tileInteraction.collectIsPressedAsState()
+                            val tileScale by animateFloatAsState(
+                                targetValue = if (tilePressed) 0.93f else 1f,
+                                animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                label = "drawerTileScale_${app.packageName}"
+                            )
                             Column(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 modifier = Modifier
                                     .animateItem()
+                                    .graphicsLayer {
+                                        scaleX = tileScale
+                                        scaleY = tileScale
+                                    }
                                     .clip(RoundedCornerShape(14.dp))
                                     .combinedClickable(
+                                        interactionSource = tileInteraction,
+                                        indication = ripple(bounded = true),
                                         onClick = {
                                             haptics.tick()
                                             onLaunchApp(app)
@@ -2273,6 +2479,11 @@ fun SearchAppDrawerSheet(
         var nameInput by remember(appToRename.packageName) {
             mutableStateOf(state.customAppLabels[appToRename.packageName] ?: appToRename.label)
         }
+        fun saveRename() {
+            val trimmed = nameInput.trim()
+            onRenameApp(appToRename.packageName, if (trimmed == appToRename.label) null else trimmed)
+            renameTarget = null
+        }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
@@ -2280,21 +2491,24 @@ fun SearchAppDrawerSheet(
             textContentColor = MaterialTheme.colorScheme.onSurface,
             title = { Text("Rename app") },
             text = {
+                ClearDialogBlur()
                 OutlinedTextField(
                     value = nameInput,
                     onValueChange = { if (it.length <= 28) nameInput = it },
                     label = { Text("Display name") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        capitalization = KeyboardCapitalization.Words,
+                        imeAction = ImeAction.Done
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { saveRename() }),
                     colors = daylightTextFieldColors(borderless = false),
-                    shape = RoundedCornerShape(16.dp)
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
                 )
             },
             confirmButton = {
-                TextButton(onClick = {
-                    val trimmed = nameInput.trim()
-                    onRenameApp(appToRename.packageName, if (trimmed == appToRename.label) null else trimmed)
-                    renameTarget = null
-                }) { Text("Save", color = MaterialTheme.colorScheme.primary) }
+                TextButton(onClick = { saveRename() }) { Text("Save", color = MaterialTheme.colorScheme.primary) }
             },
             dismissButton = {
                 TextButton(onClick = {
@@ -2327,17 +2541,31 @@ fun ShortcutCustomizerSheet(
     val haptics = rememberExpressiveHaptics()
     var category by remember { mutableStateOf(0) }
     var query by remember { mutableStateOf("") }
+    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
 
-    val actionsList = QuickActionType.entries.filter {
-        !it.isSystemToggle && it != QuickActionType.CUSTOM_APP && it != QuickActionType.EMPTY
+    val actionsList = remember {
+        QuickActionType.entries.filter {
+            !it.isSystemToggle &&
+                it != QuickActionType.CUSTOM_APP &&
+                it != QuickActionType.EMPTY &&
+                it != QuickActionType.REMINDERS
+        }
     }
-    val togglesList = QuickActionType.entries.filter { it.isSystemToggle }
+    val togglesList = remember { QuickActionType.entries.filter { it.isSystemToggle } }
     val filteredApps = remember(installedApps, customLabels, query) {
         if (query.isBlank()) installedApps
         else installedApps.filter { (customLabels[it.packageName] ?: it.label).contains(query, ignoreCase = true) }
     }
 
-    DaylightSheetOverlay(onDismissRequest = onDismiss, fillHeightFraction = 0.80f) { _ ->
+    DaylightSheetOverlay(
+        onDismissRequest = onDismiss,
+        fillHeightFraction = 0.80f,
+        isContentAtTop = {
+            if (category == 2) filteredApps.isEmpty() || !gridState.canScrollBackward
+            else !listState.canScrollBackward
+        }
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -2394,173 +2622,256 @@ fun ShortcutCustomizerSheet(
                 }
             }
             Spacer(modifier = Modifier.height(12.dp))
-            if (category == 2) {
-                OutlinedTextField(
-                    value = query,
-                    onValueChange = { query = it },
-                    placeholder = { Text("Filter apps...") },
-                    leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
-                    singleLine = true,
-                    colors = daylightTextFieldColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        borderless = true
-                    ),
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f),
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    tonalElevation = 0.dp,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f, fill = false)
-                ) {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(4),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp)
-                    ) {
-                        items(filteredApps, key = { it.packageName }, contentType = { "pickerApp" }) { app ->
-                            val shown = customLabels[app.packageName] ?: app.label
-                            val isSelected = currentSlot?.type == QuickActionType.CUSTOM_APP &&
-                                currentSlot.customPackage == app.packageName
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(
-                                        if (isSelected) MaterialTheme.colorScheme.primaryContainer
-                                        else Color.Transparent
-                                    )
-                                    .clickable {
-                                        if (!isSelected) haptics.confirm() else haptics.tick()
-                                        onSelectType(QuickActionType.CUSTOM_APP, shown, app.packageName)
-                                    }
-                                    .padding(vertical = 8.dp, horizontal = 4.dp)
-                            ) {
-                                FullAppIcon(
-                                    bitmap = app.iconBitmap,
-                                    fallbackLabel = shown,
-                                    iconShape = iconShape,
-                                    size = 48.dp
-                                )
-                                Spacer(modifier = Modifier.height(5.dp))
-                                Text(
-                                    text = shown,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                                    ),
-                                    color = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer
-                                    else MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    textAlign = TextAlign.Center
-                                )
-                            }
-                        }
+            AnimatedContent(
+                targetState = category,
+                transitionSpec = {
+                    if (motion.responsiveMotion) {
+                        (fadeIn(tween(170)) + scaleIn(initialScale = 0.98f, animationSpec = tween(170))) togetherWith
+                            fadeOut(tween(100))
+                    } else {
+                        fadeIn(tween(90)) togetherWith fadeOut(tween(90))
                     }
-                }
-            } else {
-                val itemsList = if (category == 0) actionsList else togglesList
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                    contentPadding = PaddingValues(bottom = 8.dp),
-                    modifier = Modifier.weight(1f, fill = false)
-                ) {
-                    itemsIndexed(itemsList, key = { _, type -> type.name }) { idx, type ->
-                        val selected = currentSlot?.type == type
-                        val rowShape = m3ShortcutGroupShape(idx, itemsList.size)
-                        val rowInteraction = remember { MutableInteractionSource() }
-                        val rowPressed by rowInteraction.collectIsPressedAsState()
-                        val rowScale by animateFloatAsState(
-                            targetValue = if (rowPressed) 0.975f else 1f,
-                            animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
-                            label = "scPickerScale_${type.name}"
+                },
+                label = "scCustomizerTab",
+                modifier = Modifier.weight(1f)
+            ) { tab ->
+                if (tab == 2) {
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        OutlinedTextField(
+                            value = query,
+                            onValueChange = { query = it },
+                            placeholder = { Text("Filter apps...") },
+                            leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
+                            trailingIcon = if (query.isNotEmpty()) {
+                                {
+                                    IconButton(onClick = { query = "" }) {
+                                        Icon(Icons.Rounded.Close, contentDescription = "Clear")
+                                    }
+                                }
+                            } else null,
+                            singleLine = true,
+                            colors = daylightTextFieldColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                borderless = true
+                            ),
+                            shape = RoundedCornerShape(24.dp),
+                            modifier = Modifier.fillMaxWidth()
                         )
-                        val containerColor = if (selected) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        }
-                        val contentColor = if (selected) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        }
-                        val iconBg = if (selected) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHighest
-                        }
-                        val iconFg = if (selected) {
-                            MaterialTheme.colorScheme.onPrimary
-                        } else {
-                            MaterialTheme.colorScheme.onSurfaceVariant
-                        }
+                        Spacer(modifier = Modifier.height(10.dp))
                         Surface(
-                            shape = rowShape,
-                            color = containerColor.copy(alpha = 1f),
-                            contentColor = contentColor,
+                            shape = RoundedCornerShape(24.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 1f),
+                            contentColor = MaterialTheme.colorScheme.onSurface,
                             tonalElevation = 0.dp,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .graphicsLayer {
-                                    scaleX = rowScale
-                                    scaleY = rowScale
-                                }
-                                .clip(rowShape)
-                                .clickable(
-                                    interactionSource = rowInteraction,
-                                    indication = ripple(bounded = true)
-                                ) {
-                                    if (!selected) haptics.confirm() else haptics.tick()
-                                    onSelectType(type, type.defaultLabel, null)
-                                }
+                                .weight(1f, fill = false)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 16.dp, vertical = 13.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
+                            if (filteredApps.isEmpty()) {
                                 Box(
                                     modifier = Modifier
-                                        .size(40.dp)
-                                        .clip(CircleShape)
-                                        .background(iconBg),
+                                        .fillMaxWidth()
+                                        .padding(vertical = 36.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
-                                    Icon(
-                                        imageVector = quickActionIcon(type),
-                                        contentDescription = null,
-                                        tint = iconFg,
-                                        modifier = Modifier.size(20.dp)
+                                    Text(
+                                        text = "No matching apps",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(14.dp))
-                                Text(
-                                    text = type.defaultLabel,
-                                    style = MaterialTheme.typography.bodyLarge.copy(
-                                        fontSize = 15.5.sp,
-                                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
-                                    ),
-                                    color = contentColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                if (selected) {
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Icon(
-                                        imageVector = Icons.Rounded.Check,
-                                        contentDescription = "Selected",
-                                        tint = contentColor,
-                                        modifier = Modifier.size(20.dp)
+                            } else {
+                                LazyVerticalGrid(
+                                    state = gridState,
+                                    columns = GridCells.Fixed(4),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 14.dp)
+                                ) {
+                                    items(filteredApps, key = { it.packageName }, contentType = { "pickerApp" }) { app ->
+                                        val shown = customLabels[app.packageName] ?: app.label
+                                        val isSelected = currentSlot?.type == QuickActionType.CUSTOM_APP &&
+                                            currentSlot.customPackage == app.packageName
+                                        val appInteraction = remember { MutableInteractionSource() }
+                                        val appPressed by appInteraction.collectIsPressedAsState()
+                                        val appScale by animateFloatAsState(
+                                            targetValue = if (appPressed) 0.92f else 1f,
+                                            animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                            label = "scPickerAppScale_${app.packageName}"
+                                        )
+                                        val tileBg by animateColorAsState(
+                                            targetValue = if (isSelected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                            animationSpec = tween(160),
+                                            label = "scPickerAppBg_${app.packageName}"
+                                        )
+                                        val tileFg by animateColorAsState(
+                                            targetValue = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                            animationSpec = tween(160),
+                                            label = "scPickerAppFg_${app.packageName}"
+                                        )
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            modifier = Modifier
+                                                .animateItem()
+                                                .graphicsLayer {
+                                                    scaleX = appScale
+                                                    scaleY = appScale
+                                                }
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(tileBg)
+                                                .clickable(
+                                                    interactionSource = appInteraction,
+                                                    indication = ripple(bounded = true)
+                                                ) {
+                                                    if (!isSelected) haptics.confirm() else haptics.tick()
+                                                    onSelectType(QuickActionType.CUSTOM_APP, shown, app.packageName)
+                                                }
+                                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                                        ) {
+                                            FullAppIcon(
+                                                bitmap = app.iconBitmap,
+                                                fallbackLabel = shown,
+                                                iconShape = iconShape,
+                                                size = 48.dp
+                                            )
+                                            Spacer(modifier = Modifier.height(5.dp))
+                                            Text(
+                                                text = shown,
+                                                style = MaterialTheme.typography.labelSmall.copy(
+                                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                                ),
+                                                color = tileFg,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    val itemsList = if (tab == 0) actionsList else togglesList
+                    LazyColumn(
+                        state = listState,
+                        verticalArrangement = Arrangement.spacedBy(3.dp),
+                        contentPadding = PaddingValues(bottom = 8.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        itemsIndexed(itemsList, key = { _, type -> type.name }) { idx, type ->
+                            val selected = currentSlot?.type == type
+                            val rowShape = m3ShortcutGroupShape(idx, itemsList.size)
+                            val rowInteraction = remember { MutableInteractionSource() }
+                            val rowPressed by rowInteraction.collectIsPressedAsState()
+                            val rowScale by animateFloatAsState(
+                                targetValue = if (rowPressed) 0.975f else 1f,
+                                animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                label = "scPickerScale_${type.name}"
+                            )
+                            val containerColor by animateColorAsState(
+                                targetValue = if (selected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHigh
+                                },
+                                animationSpec = tween(160),
+                                label = "scPickerBg_${type.name}"
+                            )
+                            val contentColor by animateColorAsState(
+                                targetValue = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                animationSpec = tween(160),
+                                label = "scPickerFg_${type.name}"
+                            )
+                            val iconBg by animateColorAsState(
+                                targetValue = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerHighest
+                                },
+                                animationSpec = tween(160),
+                                label = "scPickerIconBg_${type.name}"
+                            )
+                            val iconFg by animateColorAsState(
+                                targetValue = if (selected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                animationSpec = tween(160),
+                                label = "scPickerIconFg_${type.name}"
+                            )
+                            Surface(
+                                shape = rowShape,
+                                color = containerColor.copy(alpha = 1f),
+                                contentColor = contentColor,
+                                tonalElevation = 0.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        scaleX = rowScale
+                                        scaleY = rowScale
+                                    }
+                                    .clip(rowShape)
+                                    .clickable(
+                                        interactionSource = rowInteraction,
+                                        indication = ripple(bounded = true)
+                                    ) {
+                                        if (!selected) haptics.confirm() else haptics.tick()
+                                        onSelectType(type, type.defaultLabel, null)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(40.dp)
+                                            .clip(CircleShape)
+                                            .background(iconBg),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = quickActionIcon(type),
+                                            contentDescription = null,
+                                            tint = iconFg,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(14.dp))
+                                    Text(
+                                        text = type.defaultLabel,
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            fontSize = 15.5.sp,
+                                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
+                                        ),
+                                        color = contentColor,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
                                     )
+                                    AnimatedVisibility(
+                                        visible = selected,
+                                        enter = fadeIn(tween(140)) + scaleIn(initialScale = 0.6f),
+                                        exit = fadeOut(tween(100)) + scaleOut(targetScale = 0.6f)
+                                    ) {
+                                        Row {
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = "Selected",
+                                                tint = contentColor,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

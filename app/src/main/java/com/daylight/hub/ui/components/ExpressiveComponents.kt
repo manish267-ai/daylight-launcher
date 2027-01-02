@@ -3,6 +3,7 @@ package com.daylight.hub.ui.components
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -80,11 +81,16 @@ import androidx.compose.material3.TextFieldColors
 import androidx.compose.material3.contentColorFor
 import androidx.compose.material3.ripple
 import androidx.compose.ui.graphics.luminance
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,6 +100,7 @@ import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
@@ -108,6 +115,10 @@ import com.daylight.hub.data.DeviceStatusSnapshot
 import com.daylight.hub.data.QuickActionType
 import com.daylight.hub.data.ShortcutLayoutStyle
 import com.daylight.hub.ui.theme.LocalDaylightColors
+import com.daylight.hub.ui.theme.LocalHasWallpaper
+import com.daylight.hub.ui.theme.wallpaperTextShadow
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 data class MotionConfig(
     val hapticsEnabled: Boolean = true,
@@ -352,143 +363,199 @@ fun ShortcutTile(
     )
 
     val isCustomApp = appIconBitmap != null
+    val animIconSize by androidx.compose.animation.core.animateDpAsState(
+        targetValue = iconSizeDp,
+        animationSpec = CrispMotion.slideDpSpec(motion.responsiveMotion),
+        label = "shortcutIconSize"
+    )
 
-    if (layoutStyle == ShortcutLayoutStyle.PILL) {
-        // Horizontal pill layout (compact side-by-side icon + label!)
-        Row(
-            modifier = modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .clip(CircleShape)
-                .background(animatedContainerColor)
-                .then(
-                    if (enableClick) {
-                        Modifier.combinedClickable(
-                            interactionSource = interactionSource,
-                            indication = ripple(bounded = true, color = animatedContentColor.copy(alpha = 0.18f)),
-                            onClick = {
-                                haptics.tick()
-                                onClick()
-                            },
-                            onLongClick = {
-                                haptics.longPress()
-                                onLongClick()
-                            }
-                        )
-                    } else Modifier
-                )
-                .padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Start
-        ) {
-            if (isCustomApp) {
-                FullAppIcon(
-                    bitmap = appIconBitmap,
-                    fallbackLabel = label,
-                    iconShape = appIconShape,
-                    size = 32.dp
-                )
-            } else {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = animatedContentColor,
-                    modifier = Modifier.size(21.dp)
-                )
-            }
-            if (showLabel) {
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                    color = animatedContentColor,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-        return
-    }
-
-    val tileShape = when (layoutStyle) {
-        ShortcutLayoutStyle.CIRCLE -> CircleShape
-        ShortcutLayoutStyle.SQUIRCLE -> RoundedCornerShape(percent = 30)
-        ShortcutLayoutStyle.MINIMAL -> RoundedCornerShape(16.dp)
-        ShortcutLayoutStyle.PILL -> CircleShape
-    }
-
-    Column(
+    androidx.compose.animation.AnimatedContent(
+        targetState = layoutStyle == ShortcutLayoutStyle.PILL,
+        transitionSpec = {
+            androidx.compose.animation.fadeIn(tween(180)) togetherWith
+                androidx.compose.animation.fadeOut(tween(130))
+        },
         modifier = modifier,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Box(
-            modifier = Modifier
-                .size(iconSizeDp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .then(
-                    when {
-                        isCustomApp -> Modifier // Zero background box behind real app icons!
-                        layoutStyle == ShortcutLayoutStyle.MINIMAL && !isEmptySlot -> Modifier
-                        else -> Modifier
-                            .clip(tileShape)
-                            .background(animatedContainerColor)
+        label = "shortcutLayoutSwitch"
+    ) { isPill ->
+        if (isPill) {
+            val pillIconSize = animIconSize.coerceIn(22.dp, 38.dp)
+            // Horizontal pill layout (compact side-by-side icon + label!)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .graphicsLayer {
+                        scaleX = scale
+                        scaleY = scale
                     }
-                )
-                .then(
-                    if (enableClick) {
-                        Modifier.combinedClickable(
-                            interactionSource = interactionSource,
-                            indication = if (isCustomApp || layoutStyle == ShortcutLayoutStyle.MINIMAL) null
-                            else ripple(bounded = true, color = animatedContentColor.copy(alpha = 0.2f)),
-                            onClick = {
-                                haptics.tick()
-                                onClick()
-                            },
-                            onLongClick = {
-                                haptics.longPress()
-                                onLongClick()
+                    .clip(CircleShape)
+                    .background(animatedContainerColor)
+                    .then(
+                        if (enableClick) {
+                            Modifier.combinedClickable(
+                                interactionSource = interactionSource,
+                                indication = ripple(bounded = true, color = animatedContentColor.copy(alpha = 0.18f)),
+                                onClick = {
+                                    haptics.tick()
+                                    onClick()
+                                },
+                                onLongClick = {
+                                    haptics.longPress()
+                                    onLongClick()
+                                }
+                            )
+                        } else Modifier
+                    )
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (showLabel) Arrangement.Start else Arrangement.Center
+            ) {
+                androidx.compose.animation.AnimatedContent(
+                    targetState = isCustomApp to icon,
+                    transitionSpec = {
+                        androidx.compose.animation.fadeIn(tween(150)) togetherWith
+                            androidx.compose.animation.fadeOut(tween(110))
+                    },
+                    label = "pillIconSwap"
+                ) { (custom, vec) ->
+                    if (custom) {
+                        FullAppIcon(
+                            bitmap = appIconBitmap,
+                            fallbackLabel = label,
+                            iconShape = appIconShape,
+                            size = pillIconSize
+                        )
+                    } else {
+                        Icon(
+                            imageVector = vec,
+                            contentDescription = label,
+                            tint = animatedContentColor,
+                            modifier = Modifier.size((pillIconSize.value * 0.68f).coerceIn(18f, 24f).dp)
+                        )
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showLabel,
+                    enter = androidx.compose.animation.fadeIn(tween(150)) + androidx.compose.animation.expandHorizontally(),
+                    exit = androidx.compose.animation.fadeOut(tween(110)) + androidx.compose.animation.shrinkHorizontally()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = animatedContentColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        } else {
+            val tileShape = when (layoutStyle) {
+                ShortcutLayoutStyle.CIRCLE -> CircleShape
+                ShortcutLayoutStyle.SQUIRCLE -> RoundedCornerShape(percent = 30)
+                ShortcutLayoutStyle.MINIMAL -> RoundedCornerShape(16.dp)
+                ShortcutLayoutStyle.PILL -> CircleShape
+            }
+            val effectiveIconTint = if (layoutStyle == ShortcutLayoutStyle.MINIMAL && !isEmptySlot) {
+                MaterialTheme.colorScheme.onBackground
+            } else {
+                animatedContentColor
+            }
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(animIconSize)
+                        .graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                        .then(
+                            when {
+                                isCustomApp -> Modifier // Zero background box behind real app icons!
+                                layoutStyle == ShortcutLayoutStyle.MINIMAL && !isEmptySlot -> Modifier
+                                else -> Modifier
+                                    .clip(tileShape)
+                                    .background(animatedContainerColor)
                             }
                         )
-                    } else Modifier
-                ),
-            contentAlignment = Alignment.Center
-        ) {
-            if (isCustomApp) {
-                FullAppIcon(
-                    bitmap = appIconBitmap,
-                    fallbackLabel = label,
-                    iconShape = appIconShape,
-                    size = iconSizeDp
-                )
-            } else {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = label,
-                    tint = animatedContentColor,
-                    modifier = Modifier.size(if (layoutStyle == ShortcutLayoutStyle.MINIMAL) 27.dp else 25.dp)
-                )
+                        .then(
+                            if (enableClick) {
+                                Modifier.combinedClickable(
+                                    interactionSource = interactionSource,
+                                    indication = if (isCustomApp || layoutStyle == ShortcutLayoutStyle.MINIMAL) null
+                                    else ripple(bounded = true, color = animatedContentColor.copy(alpha = 0.2f)),
+                                    onClick = {
+                                        haptics.tick()
+                                        onClick()
+                                    },
+                                    onLongClick = {
+                                        haptics.longPress()
+                                        onLongClick()
+                                    }
+                                )
+                            } else Modifier
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    androidx.compose.animation.AnimatedContent(
+                        targetState = isCustomApp to icon,
+                        transitionSpec = {
+                            androidx.compose.animation.fadeIn(tween(150)) togetherWith
+                                androidx.compose.animation.fadeOut(tween(110))
+                        },
+                        label = "gridIconSwap"
+                    ) { (custom, vec) ->
+                        if (custom) {
+                            FullAppIcon(
+                                bitmap = appIconBitmap,
+                                fallbackLabel = label,
+                                iconShape = appIconShape,
+                                size = animIconSize
+                            )
+                        } else {
+                            Icon(
+                                imageVector = vec,
+                                contentDescription = label,
+                                tint = effectiveIconTint,
+                                modifier = Modifier.size(if (layoutStyle == ShortcutLayoutStyle.MINIMAL) 27.dp else 25.dp)
+                            )
+                        }
+                    }
+                }
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = showLabel,
+                    enter = androidx.compose.animation.fadeIn(tween(150)) + androidx.compose.animation.expandVertically(),
+                    exit = androidx.compose.animation.fadeOut(tween(110)) + androidx.compose.animation.shrinkVertically()
+                ) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val labelColor = if (isEmptySlot) {
+                            MaterialTheme.colorScheme.onBackground.copy(alpha = if (LocalHasWallpaper.current) 0.82f else 0.62f)
+                        } else {
+                            MaterialTheme.colorScheme.onBackground
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 11.5.sp,
+                                shadow = wallpaperTextShadow(labelColor)
+                            ),
+                            color = labelColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
             }
-        }
-        if (showLabel) {
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(
-                    fontWeight = FontWeight.Medium,
-                    fontSize = 11.5.sp
-                ),
-                color = if (isEmptySlot) animatedContentColor else MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
-            )
         }
     }
 }
@@ -519,6 +586,11 @@ fun ExpressivePillButton(
         animationSpec = tween(140),
         label = "pillBtnBg"
     )
+    val fg by animateColorAsState(
+        targetValue = if (enabled) contentColor else contentColor.copy(alpha = 0.7f),
+        animationSpec = tween(140),
+        label = "pillBtnFg"
+    )
 
     Surface(
         modifier = modifier
@@ -538,7 +610,7 @@ fun ExpressivePillButton(
             ),
         shape = CircleShape,
         color = bg,
-        contentColor = if (enabled) contentColor else contentColor.copy(alpha = 0.7f)
+        contentColor = fg
     ) {
         Row(
             modifier = Modifier.padding(contentPadding),
@@ -576,21 +648,24 @@ fun ExpressiveSurfaceCard(
     val haptics = rememberExpressiveHaptics()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
+    val isInteractive = onClick != null || onLongClick != null
 
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && onClick != null) 0.975f else 1f,
+        targetValue = if (isPressed && isInteractive) 0.975f else 1f,
         animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
         label = "cardScale"
     )
 
     val shape = RoundedCornerShape(cornerRadius)
-    val clickMod = if (onClick != null) {
+    val clickMod = if (isInteractive) {
         Modifier.combinedClickable(
             interactionSource = interactionSource,
             indication = ripple(bounded = true),
             onClick = {
-                haptics.tick()
-                onClick()
+                if (onClick != null) {
+                    haptics.tick()
+                    onClick()
+                }
             },
             onLongClick = onLongClick?.let { cb ->
                 {
@@ -600,6 +675,11 @@ fun ExpressiveSurfaceCard(
             }
         )
     } else Modifier
+
+    val resolvedContentColor = MaterialTheme.colorScheme.contentColorFor(containerColor).let {
+        if (it != Color.Unspecified) it
+        else com.daylight.hub.ui.theme.adaptiveContentColor(containerColor)
+    }
 
     Surface(
         modifier = modifier
@@ -611,10 +691,7 @@ fun ExpressiveSurfaceCard(
             .then(clickMod),
         shape = shape,
         color = containerColor,
-        contentColor = MaterialTheme.colorScheme.contentColorFor(containerColor).let {
-            if (it != Color.Unspecified) it
-            else if (containerColor.luminance() > 0.45f) Color(0xFF1C1915) else Color(0xFFF2ECE4)
-        }
+        contentColor = resolvedContentColor
     ) {
         content()
     }
@@ -647,7 +724,7 @@ fun ExpressiveCheckbox(
     )
     val checkTint = MaterialTheme.colorScheme.contentColorFor(tintColor).let {
         if (it != Color.Unspecified) it
-        else if (tintColor.luminance() > 0.45f) Color(0xFF1A1714) else Color.White
+        else com.daylight.hub.ui.theme.adaptiveContentColor(tintColor)
     }
 
     Box(
@@ -695,9 +772,11 @@ fun <T> ExpressiveSegmentedControl(
     onSelect: (T) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    if (options.isEmpty()) return
     val motion = LocalMotionConfig.current
     val haptics = rememberExpressiveHaptics()
     val density = androidx.compose.ui.platform.LocalDensity.current
+    val dirSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1f else 1f
     val selectedIndex = options.indexOf(selectedOption).coerceAtLeast(0)
 
     BoxWithConstraints(
@@ -711,7 +790,7 @@ fun <T> ExpressiveSegmentedControl(
         val segmentWidth = maxWidth / options.size
         val segmentWidthPx = with(density) { segmentWidth.toPx() }
         val indicatorTx by animateFloatAsState(
-            targetValue = segmentWidthPx * selectedIndex,
+            targetValue = segmentWidthPx * selectedIndex * dirSign,
             animationSpec = if (motion.responsiveMotion) {
                 spring(dampingRatio = 0.9f, stiffness = 680f)
             } else {
@@ -732,6 +811,13 @@ fun <T> ExpressiveSegmentedControl(
         Row(modifier = Modifier.fillMaxWidth()) {
             options.forEach { option ->
                 val isSelected = option == selectedOption
+                val segInteraction = remember { MutableInteractionSource() }
+                val segPressed by segInteraction.collectIsPressedAsState()
+                val segScale by animateFloatAsState(
+                    targetValue = if (segPressed) 0.94f else 1f,
+                    animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                    label = "segScale"
+                )
                 val textColor by animateColorAsState(
                     targetValue = if (isSelected) {
                         MaterialTheme.colorScheme.onPrimaryContainer
@@ -745,9 +831,13 @@ fun <T> ExpressiveSegmentedControl(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
+                        .graphicsLayer {
+                            scaleX = segScale
+                            scaleY = segScale
+                        }
                         .clip(RoundedCornerShape(18.dp))
                         .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
+                            interactionSource = segInteraction,
                             indication = null,
                             onClick = {
                                 if (!isSelected) {
@@ -781,32 +871,36 @@ fun FloatingPillFooter(
     pagerPositionProvider: () -> Float,
     onSelectTab: (AppTab) -> Unit,
     onActionClick: () -> Unit,
+    onScrubStart: (() -> Unit)? = null,
+    onScrubPage: ((Float) -> Unit)? = null,
     useTranslucentBg: Boolean = false,
     isEditing: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val motion = LocalMotionConfig.current
     val haptics = rememberExpressiveHaptics()
+    val extra = LocalDaylightColors.current
+    val dirSign = if (androidx.compose.ui.platform.LocalLayoutDirection.current == androidx.compose.ui.unit.LayoutDirection.Rtl) -1f else 1f
     val tabs = AppTab.entries
+    var isDraggingPill by remember { mutableStateOf(false) }
+    val dragPos = remember { mutableFloatStateOf(Float.NaN) }
+    var hoveredDragIndex by remember { mutableStateOf(-1) }
+    val displayTab = if (isDraggingPill && hoveredDragIndex in tabs.indices) tabs[hoveredDragIndex] else currentTab
 
-    val capsuleBg = if (useTranslucentBg) {
-        MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.90f)
-    } else {
-        MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val activePillBg = MaterialTheme.colorScheme.secondaryContainer
-    val activeContent = MaterialTheme.colorScheme.onSecondaryContainer
-    val inactiveContent = MaterialTheme.colorScheme.onSurfaceVariant
+    val capsuleBg = extra.navBarBg.copy(alpha = 1f)
+    val activePillBg = extra.navIndicatorBg
+    val activeContent = extra.navIconActive
+    val inactiveContent = extra.navIconInactive
 
     val footerAction = when {
         isEditing -> FooterAction.DONE
         currentTab == AppTab.HOME || currentTab == AppTab.SETTINGS -> FooterAction.SEARCH
         else -> FooterAction.ADD
     }
-    val targetActionBg = when {
-        isEditing -> MaterialTheme.colorScheme.primary
-        useTranslucentBg -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.95f)
-        else -> MaterialTheme.colorScheme.primaryContainer
+    val targetActionBg = if (isEditing) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.primaryContainer
     }
     val targetActionFg = if (isEditing) {
         MaterialTheme.colorScheme.onPrimary
@@ -830,9 +924,8 @@ fun FloatingPillFooter(
         if (wasEditingRef.value != isEditing) {
             wasEditingRef.value = isEditing
             if (motion.responsiveMotion) {
-                donePopScale.snapTo(0.88f)
                 donePopScale.animateTo(
-                    targetValue = 1.12f,
+                    targetValue = 1.10f,
                     animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing)
                 )
                 donePopScale.animateTo(
@@ -847,6 +940,24 @@ fun FloatingPillFooter(
             }
         }
     }
+
+    val latestPagerPos = rememberUpdatedState(pagerPositionProvider)
+    val latestOnSelectTab = rememberUpdatedState(onSelectTab)
+    val latestOnScrubStart = rememberUpdatedState(onScrubStart)
+    val latestOnScrubPage = rememberUpdatedState(onScrubPage)
+    val latestHaptics = rememberUpdatedState(haptics)
+    val latestCurrentTab = rememberUpdatedState(currentTab)
+
+    val pillScaleX by animateFloatAsState(
+        targetValue = if (isDraggingPill) 1.05f else 1f,
+        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+        label = "footerPillScaleX"
+    )
+    val pillScaleY by animateFloatAsState(
+        targetValue = if (isDraggingPill) 1.07f else 1f,
+        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+        label = "footerPillScaleY"
+    )
 
     Row(
         modifier = modifier
@@ -864,82 +975,149 @@ fun FloatingPillFooter(
                 .background(capsuleBg)
                 .padding(5.dp)
         ) {
+            val tabWidthDp = maxWidth / tabs.size
             val tabWidthPx = with(androidx.compose.ui.platform.LocalDensity.current) {
-                (maxWidth / tabs.size).toPx()
+                tabWidthDp.toPx()
             }
+            val latestTabWidthPx = rememberUpdatedState(tabWidthPx)
 
-            // Directly tracks HorizontalPager position via graphicsLayer (zero recomposition lag!)
             Box(
                 modifier = Modifier
-                    .graphicsLayer {
-                        translationX = pagerPositionProvider().coerceIn(0f, (tabs.size - 1).toFloat()) * tabWidthPx
-                    }
-                    .width(maxWidth / tabs.size)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(27.dp))
-                    .background(activePillBg)
-            )
-
-            Row(modifier = Modifier.fillMaxSize()) {
-                tabs.forEach { tab ->
-                    val isSelected = tab == currentTab
-                    val tint by animateColorAsState(
-                        targetValue = if (isSelected) activeContent else inactiveContent,
-                        animationSpec = tween(durationMillis = 160),
-                        label = "tabTint_${tab.name}"
-                    )
-
-                    val icon = when (tab) {
-                        AppTab.HOME -> if (isSelected) Icons.Rounded.Home else Icons.Outlined.Home
-                        AppTab.WIDGETS -> if (isSelected) Icons.Rounded.GridView else Icons.Outlined.GridView
-                        AppTab.DISCOVER -> if (isSelected) Icons.Rounded.Explore else Icons.Outlined.Explore
-                        AppTab.SETTINGS -> if (isSelected) Icons.Rounded.Settings else Icons.Outlined.Settings
-                    }
-
-                    val tabInteraction = remember { MutableInteractionSource() }
-                    val tabPressed by tabInteraction.collectIsPressedAsState()
-                    val tabScale by animateFloatAsState(
-                        targetValue = if (tabPressed) 0.90f else 1f,
-                        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
-                        label = "tabScale_${tab.name}"
-                    )
-
-                    Column(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .graphicsLayer {
-                                scaleX = tabScale
-                                scaleY = tabScale
-                            }
-                            .clip(RoundedCornerShape(27.dp))
-                            .clickable(
-                                interactionSource = tabInteraction,
-                                indication = null,
-                                onClick = {
-                                    haptics.tick()
-                                    onSelectTab(tab)
+                    .fillMaxSize()
+                    .pointerInput(tabs.size, dirSign) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { offset ->
+                                val w = latestTabWidthPx.value.coerceAtLeast(1f)
+                                val maxIdx = (tabs.size - 1).toFloat()
+                                val currentPos = latestPagerPos.value().coerceIn(0f, maxIdx)
+                                val pointerSlot = if (dirSign >= 0f) {
+                                    (offset.x / w) - 0.5f
+                                } else {
+                                    ((tabs.size * w - offset.x) / w) - 0.5f
                                 }
-                            ),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
-                    ) {
-                        Icon(
-                            imageVector = icon,
-                            contentDescription = tab.label,
-                            tint = tint,
-                            modifier = Modifier.size(21.dp)
+                                val startPos = if (abs(pointerSlot - currentPos) <= 0.65f) {
+                                    currentPos
+                                } else {
+                                    pointerSlot.coerceIn(0f, maxIdx)
+                                }
+                                latestOnScrubStart.value?.invoke()
+                                dragPos.floatValue = startPos
+                                isDraggingPill = true
+                                hoveredDragIndex = startPos.roundToInt().coerceIn(0, tabs.lastIndex)
+                                latestOnScrubPage.value?.invoke(startPos)
+                            },
+                            onHorizontalDrag = { change, dragAmount ->
+                                change.consume()
+                                if (dragPos.floatValue.isNaN()) return@detectHorizontalDragGestures
+                                val w = latestTabWidthPx.value.coerceAtLeast(1f)
+                                val maxIdx = (tabs.size - 1).toFloat()
+                                val next = (dragPos.floatValue + (dragAmount / w) * dirSign).coerceIn(0f, maxIdx)
+                                dragPos.floatValue = next
+                                latestOnScrubPage.value?.invoke(next)
+                                val nextIdx = next.roundToInt().coerceIn(0, tabs.lastIndex)
+                                if (nextIdx != hoveredDragIndex) {
+                                    hoveredDragIndex = nextIdx
+                                    latestHaptics.value.tick()
+                                }
+                            },
+                            onDragEnd = {
+                                val raw = dragPos.floatValue
+                                val landIdx = (if (!raw.isNaN()) raw.roundToInt() else latestCurrentTab.value.ordinal)
+                                    .coerceIn(0, tabs.lastIndex)
+                                isDraggingPill = false
+                                hoveredDragIndex = -1
+                                dragPos.floatValue = Float.NaN
+                                latestHaptics.value.confirm()
+                                latestOnSelectTab.value(tabs[landIdx])
+                            },
+                            onDragCancel = {
+                                val raw = dragPos.floatValue
+                                val landIdx = (if (!raw.isNaN()) raw.roundToInt() else latestCurrentTab.value.ordinal)
+                                    .coerceIn(0, tabs.lastIndex)
+                                isDraggingPill = false
+                                hoveredDragIndex = -1
+                                dragPos.floatValue = Float.NaN
+                                latestOnSelectTab.value(tabs[landIdx])
+                            }
                         )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = tab.label,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                fontSize = 10.5.sp
-                            ),
-                            color = tint,
-                            maxLines = 1
+                    }
+            ) {
+                // Directly tracks finger drag or HorizontalPager position via graphicsLayer (zero recomposition lag!)
+                Box(
+                    modifier = Modifier
+                        .graphicsLayer {
+                            val rawPos = if (!dragPos.floatValue.isNaN()) dragPos.floatValue else pagerPositionProvider()
+                            translationX = rawPos.coerceIn(0f, (tabs.size - 1).toFloat()) * tabWidthPx * dirSign
+                            scaleX = pillScaleX
+                            scaleY = pillScaleY
+                        }
+                        .width(tabWidthDp)
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(27.dp))
+                        .background(activePillBg)
+                )
+
+                Row(modifier = Modifier.fillMaxSize()) {
+                    tabs.forEach { tab ->
+                        val isSelected = tab == displayTab
+                        val tint by animateColorAsState(
+                            targetValue = if (isSelected) activeContent else inactiveContent,
+                            animationSpec = tween(durationMillis = if (isDraggingPill) 80 else 160),
+                            label = "tabTint_${tab.name}"
                         )
+
+                        val icon = when (tab) {
+                            AppTab.HOME -> if (isSelected) Icons.Rounded.Home else Icons.Outlined.Home
+                            AppTab.WIDGETS -> if (isSelected) Icons.Rounded.GridView else Icons.Outlined.GridView
+                            AppTab.DISCOVER -> if (isSelected) Icons.Rounded.Explore else Icons.Outlined.Explore
+                            AppTab.SETTINGS -> if (isSelected) Icons.Rounded.Settings else Icons.Outlined.Settings
+                        }
+
+                        val tabInteraction = remember { MutableInteractionSource() }
+                        val tabPressed by tabInteraction.collectIsPressedAsState()
+                        val tabScale by animateFloatAsState(
+                            targetValue = if (tabPressed && !isDraggingPill) 0.90f else 1f,
+                            animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                            label = "tabScale_${tab.name}"
+                        )
+
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .graphicsLayer {
+                                    scaleX = tabScale
+                                    scaleY = tabScale
+                                }
+                                .clip(RoundedCornerShape(27.dp))
+                                .clickable(
+                                    interactionSource = tabInteraction,
+                                    indication = null,
+                                    onClick = {
+                                        haptics.tick()
+                                        onSelectTab(tab)
+                                    }
+                                ),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = tab.label,
+                                tint = tint,
+                                modifier = Modifier.size(21.dp)
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = tab.label,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontSize = 10.5.sp
+                                ),
+                                color = tint,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -1019,3 +1197,140 @@ fun FloatingPillFooter(
         }
     }
 }
+
+val LocalDialogBlurTracker = compositionLocalOf<((Int) -> Unit)?> { null }
+
+private fun findDialogWindow(view: android.view.View): android.view.Window? =
+    generateSequence(view.parent) { it.parent }
+        .filterIsInstance<androidx.compose.ui.window.DialogWindowProvider>()
+        .firstOrNull()
+        ?.window
+
+/**
+ * Blurs everything behind every Compose Dialog / AlertDialog window on Android 12+
+ * using FLAG_BLUR_BEHIND + blurBehindRadius, listens for live cross-window blur
+ * changes (e.g. Battery Saver), and falls back to stronger dim + parent in-window
+ * blur (via [LocalDialogBlurTracker]) when cross-window blurs are unavailable.
+ */
+@Composable
+fun ClearDialogBlur(dimAmount: Float? = null, blurRadiusDp: Float = 16f) {
+    val view = LocalView.current
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val tracker = LocalDialogBlurTracker.current
+
+    androidx.compose.runtime.DisposableEffect(tracker) {
+        tracker?.invoke(1)
+        onDispose { tracker?.invoke(-1) }
+    }
+
+    var isCrossWindowBlurSupported by remember(context) {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching {
+                    val wm = context.getSystemService(android.view.WindowManager::class.java)
+                    wm?.isCrossWindowBlurEnabled == true
+                }.getOrDefault(false)
+            } else false
+        )
+    }
+
+    androidx.compose.runtime.DisposableEffect(context) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val wm = context.getSystemService(android.view.WindowManager::class.java)
+            val listener = java.util.function.Consumer<Boolean> { enabled ->
+                isCrossWindowBlurSupported = enabled
+            }
+            if (wm != null) {
+                runCatching { wm.addCrossWindowBlurEnabledListener(context.mainExecutor, listener) }
+            }
+            onDispose {
+                if (wm != null) {
+                    runCatching { wm.removeCrossWindowBlurEnabledListener(listener) }
+                }
+            }
+        } else {
+            onDispose {}
+        }
+    }
+
+    val blurPx = with(density) { blurRadiusDp.dp.toPx().toInt() }.coerceIn(0, 120)
+    val lastAppliedKey = remember { mutableStateOf<Triple<android.view.Window, Int, Float>?>(null) }
+
+    fun applyNow(win: android.view.Window) {
+        val wantBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isCrossWindowBlurSupported && blurPx > 0
+        val targetRadius = if (wantBlur) blurPx else 0
+        val targetDim = dimAmount ?: if (wantBlur) 0.34f else 0.52f
+        runCatching {
+            val lp = win.attributes
+            val targetFlags = if (wantBlur) {
+                lp.flags or android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+            } else {
+                lp.flags and android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+            }
+            val needsUpdate = lp.flags != targetFlags ||
+                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lp.blurBehindRadius != targetRadius)
+            if (needsUpdate) {
+                lp.flags = targetFlags
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    lp.blurBehindRadius = targetRadius
+                }
+                win.attributes = lp
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                win.setBackgroundBlurRadius(0)
+            }
+            if (lp.dimAmount != targetDim) {
+                win.setDimAmount(targetDim)
+            }
+        }
+    }
+
+    androidx.compose.runtime.SideEffect {
+        val win = findDialogWindow(view)
+        if (win != null) {
+            val wantBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isCrossWindowBlurSupported && blurPx > 0
+            val targetRadius = if (wantBlur) blurPx else 0
+            val targetDim = dimAmount ?: if (wantBlur) 0.34f else 0.52f
+            val key = Triple(win, targetRadius, targetDim)
+            if (lastAppliedKey.value != key) {
+                applyNow(win)
+                lastAppliedKey.value = key
+            }
+        }
+    }
+
+    androidx.compose.runtime.LaunchedEffect(view, dimAmount, blurPx, isCrossWindowBlurSupported) {
+        findDialogWindow(view)?.let { win ->
+            applyNow(win)
+            val wantBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && isCrossWindowBlurSupported && blurPx > 0
+            val targetRadius = if (wantBlur) blurPx else 0
+            val targetDim = dimAmount ?: if (wantBlur) 0.34f else 0.52f
+            lastAppliedKey.value = Triple(win, targetRadius, targetDim)
+        }
+    }
+
+    androidx.compose.runtime.DisposableEffect(view) {
+        val win = findDialogWindow(view)
+        onDispose {
+            val target = win ?: findDialogWindow(view)
+            if (target != null) {
+                runCatching {
+                    val lp = target.attributes
+                    val clearedFlags = lp.flags and android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                    if (lp.flags != clearedFlags || (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && lp.blurBehindRadius != 0)) {
+                        lp.flags = clearedFlags
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            lp.blurBehindRadius = 0
+                        }
+                        target.attributes = lp
+                    }
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        target.setBackgroundBlurRadius(0)
+                    }
+                }
+            }
+        }
+    }
+}
+

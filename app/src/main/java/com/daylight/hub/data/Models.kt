@@ -14,7 +14,7 @@ enum class AppTab(val label: String) {
 enum class SettingsCategory(val title: String, val subtitle: String) {
     APPEARANCE("Appearance", "Theme, dark mode & wallpaper"),
     HOME("Home & Shortcuts", "Name, greeting, grid & layout"),
-    ICONS("App Drawer", "Icon packs, shapes, size & hidden apps"),
+    ICONS("App Drawer", "Labels, shapes, size & hidden apps"),
     DISCOVER("Discover", "Sites, grid, search engine & offline icons"),
     BACKUP("Backup & Restore", "Save or restore your setup as a file"),
     SYSTEM("System & Data", "Haptics, motion & defaults")
@@ -22,6 +22,7 @@ enum class SettingsCategory(val title: String, val subtitle: String) {
 
 enum class ThemePalette(val displayName: String, val swatchHex: Long) {
     DYNAMIC("Material You", 0xFF6750A4),
+    MONO("Mono", 0xFF6E6E6E),
     WARM_CREAM("Warm Cream", 0xFFEDE1CE),
     SAGE("Sage Meadow", 0xFFD2E5CF),
     ROSE("Rose Clay", 0xFFF4D3DA),
@@ -39,6 +40,13 @@ enum class WallpaperMode(val displayName: String) {
     SOLID("Theme"),
     SYSTEM("System"),
     CUSTOM("Photo")
+}
+
+enum class WallpaperEffect(val displayName: String) {
+    AUTO("Auto"),
+    LIGHT("Light"),
+    DARK("Dark"),
+    BLUR("Blur")
 }
 
 enum class AppIconShape(val displayName: String) {
@@ -261,11 +269,11 @@ enum class SettingsDestination(
     DISCOVER_OFFLINE_ICONS("Offline website icons", "Auto-sync & refresh cached icons", "discover favicon sync offline internet", SettingsCategory.DISCOVER),
     DRAWER_LABELS("Show labels in Search", "Toggle All Apps text", "label name drawer search", SettingsCategory.ICONS),
     DRAWER_ICON_SIZE("All Apps icon size", "Resize icons in app drawer", "size scale resize drawer", SettingsCategory.ICONS),
-    ICON_PACK("3rd-party icon pack", "ADW, Nova, Lawnchair themes", "theme icons lawnicons", SettingsCategory.ICONS),
+    ICON_PACK("3rd-party icon pack", "ADW, Nova, Lawnchair themes", "theme icons lawnicons", SettingsCategory.APPEARANCE),
     ICON_SHAPE("App icon shape", "Original, Squircle, Circle, Pill", "round mask shape", SettingsCategory.ICONS),
     HIDDEN_APPS("Hidden apps", "View or restore hidden apps", "hide unhide visibility privacy", SettingsCategory.ICONS),
-    WALLPAPER("Wallpaper", "Theme, System, or Photo", "background image dim scrim overlay transparency", SettingsCategory.APPEARANCE),
-    THEME_PALETTE("Color palette", "Material You Dynamic & presets", "color accent dynamic", SettingsCategory.APPEARANCE),
+    WALLPAPER("Wallpaper", "Theme, System, or Photo", "background image dim scrim overlay effect blur light dark auto", SettingsCategory.APPEARANCE),
+    THEME_PALETTE("Color palette", "Material You, Mono & presets", "color accent dynamic mono monochrome grayscale black white", SettingsCategory.APPEARANCE),
     APPEARANCE("Appearance mode", "System, Light, or Dark", "dark light night", SettingsCategory.APPEARANCE),
     BACKUP("Backup & Restore", "Save or restore settings, icons, widgets & sites", "backup restore export import save load file", SettingsCategory.BACKUP),
     HAPTICS("Haptic feedback", "Vibration tick on taps", "touch vibrate", SettingsCategory.SYSTEM),
@@ -281,6 +289,7 @@ data class DaylightState(
     val themePalette: ThemePalette = ThemePalette.DYNAMIC,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val wallpaperMode: WallpaperMode = WallpaperMode.SOLID,
+    val wallpaperEffect: WallpaperEffect = WallpaperEffect.AUTO,
     val wallpaperScrimAlpha: Float = 0.25f,
     val hasCustomWallpaper: Boolean = false,
     val customWallpaperBitmap: ImageBitmap? = null,
@@ -348,11 +357,15 @@ data class DaylightState(
     val editingShortcutSlot: Int? = null,
     val iconPickerTargetApp: InstalledAppInfo? = null,
     val isBackupBusy: Boolean = false,
-    val backupStatusMessage: String? = null
+    val backupStatusMessage: String? = null,
+    val backupStatusIsError: Boolean = false,
+    val backupActiveOp: BackupOp = BackupOp.NONE
 ) {
     val totalShortcutSlots: Int
         get() = shortcutColumns * shortcutRows
 }
+
+enum class BackupOp { NONE, BACKUP, RESTORE }
 
 fun defaultShortcuts(): List<QuickActionSlot> = listOf(
     QuickActionSlot(0, QuickActionType.DISCOVER, "Discover"),

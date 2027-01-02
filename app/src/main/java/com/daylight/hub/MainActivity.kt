@@ -68,7 +68,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -109,6 +111,7 @@ import com.daylight.hub.ui.theme.DaylightTheme
 import com.daylight.hub.ui.theme.isColorDark
 import com.daylight.hub.ui.theme.sampleBitmapAverageColor
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -213,7 +216,8 @@ class MainActivity : ComponentActivity() {
         configureWidgetLauncher = registerForActivityResult(
             ActivityResultContracts.StartActivityForResult()
         ) { result ->
-            val id = result.data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1) ?: pendingWidgetId
+            val returnedId = result.data?.getIntExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, -1) ?: -1
+            val id = if (returnedId != -1) returnedId else pendingWidgetId
             if (result.resultCode == Activity.RESULT_OK && id != -1) {
                 finalizePendingWidget(id)
             } else if (id != -1) {
@@ -290,7 +294,9 @@ class MainActivity : ComponentActivity() {
         vm.refreshGreetingTime()
         if (shouldResetToHomeOnStart) {
             shouldResetToHomeOnStart = false
-            vm.returnToHome()
+            if (!suppressHomeResetOnce) {
+                vm.returnToHome()
+            }
         }
         suppressHomeResetOnce = false
     }
@@ -337,6 +343,9 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun startBindWidget(item: WidgetProviderItem) {
+        if (pendingWidgetId != -1) {
+            cleanupPendingWidget(pendingWidgetId)
+        }
         val id = appWidgetHost.allocateAppWidgetId()
         pendingWidgetId = id
         pendingWidgetItem = item
@@ -488,10 +497,14 @@ fun DaylightApp(
         drawerSettleJob = scope.launch {
             drawerProgress.animateTo(
                 targetValue = if (open) 1f else 0f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = if (open) Spring.StiffnessMediumLow else Spring.StiffnessMedium
-                ),
+                animationSpec = if (state.responsiveMotion) {
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = if (open) Spring.StiffnessMediumLow else Spring.StiffnessMedium
+                    )
+                } else {
+                    androidx.compose.animation.core.tween(140)
+                },
                 initialVelocity = initialVel
             )
         }
@@ -503,10 +516,14 @@ fun DaylightApp(
             drawerSettleJob?.cancel()
             drawerProgress.animateTo(
                 targetValue = if (state.showSearchSheet) 1f else 0f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = if (state.showSearchSheet) Spring.StiffnessMediumLow else Spring.StiffnessMedium
-                )
+                animationSpec = if (state.responsiveMotion) {
+                    spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = if (state.showSearchSheet) Spring.StiffnessMediumLow else Spring.StiffnessMedium
+                    )
+                } else {
+                    androidx.compose.animation.core.tween(140)
+                }
             )
         }
     }
@@ -554,7 +571,27 @@ fun DaylightApp(
         } else null
     }
     var systemWallpaperColor by remember { mutableStateOf<Color?>(null) }
-    LaunchedEffect(state.wallpaperMode, homeResetToken) {
+    var resumeTick by remember { mutableStateOf(0) }
+    val lifecycleOwner = androidx.compose.ui.platform.LocalLifecycleOwner.current
+    var isActivityStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.STARTED))
+    }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                androidx.lifecycle.Lifecycle.Event.ON_START -> isActivityStarted = true
+                androidx.lifecycle.Lifecycle.Event.ON_RESUME -> {
+                    isActivityStarted = true
+                    resumeTick++
+                }
+                androidx.lifecycle.Lifecycle.Event.ON_STOP -> isActivityStarted = false
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    LaunchedEffect(state.wallpaperMode, homeResetToken, resumeTick) {
         if (state.wallpaperMode == WallpaperMode.SYSTEM && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
             systemWallpaperColor = withContext(Dispatchers.Default) {
                 runCatching {
@@ -597,72 +634,270 @@ fun DaylightApp(
         palette = state.themePalette,
         themeMode = state.themeMode,
         wallpaperBaseColor = wallpaperBaseColor,
-        wallpaperScrimAlpha = state.wallpaperScrimAlpha
+        wallpaperEffect = state.wallpaperEffect,
+        wallpaperScrimAlpha = state.wallpaperScrimAlpha,
+        hasWallpaper = isWallpaperMode
     ) {
-        val useLightBarIcons = !isColorDark(MaterialTheme.colorScheme.onBackground)
-        LaunchedEffect(useLightBarIcons) {
-            activity?.enableEdgeToEdge(
-                statusBarStyle = if (useLightBarIcons) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-                else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
-                navigationBarStyle = if (useLightBarIcons) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
-                else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+        val density = LocalDensity.current
+        var activeDialogCount by remember { androidx.compose.runtime.mutableIntStateOf(0) }
+        val onDialogBlurDelta: (Int) -> Unit = remember {
+            { delta -> activeDialogCount = (activeDialogCount + delta).coerceAtLeast(0) }
+        }
+        var isCrossWindowBlurSupported by remember(activity) {
+            mutableStateOf(
+                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                    runCatching { activity?.windowManager?.isCrossWindowBlurEnabled == true }.getOrDefault(false)
+                } else false
             )
         }
-        ProvideMotionConfig(hapticsEnabled = state.hapticsEnabled, responsiveMotion = state.responsiveMotion) {
-            Box(modifier = Modifier.fillMaxSize()) {
-                when (state.wallpaperMode) {
-                    WallpaperMode.SOLID -> Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
-                    WallpaperMode.SYSTEM -> {
-                        val scrim = if (isDark) Color.Black else MaterialTheme.colorScheme.background
-                        Box(modifier = Modifier.fillMaxSize().background(scrim.copy(alpha = state.wallpaperScrimAlpha)))
-                    }
-                    WallpaperMode.CUSTOM -> {
-                        val bmp = state.customWallpaperBitmap
-                        if (bmp != null) {
-                            Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-                            val scrim = if (isDark) Color.Black else MaterialTheme.colorScheme.background
-                            Box(modifier = Modifier.fillMaxSize().background(scrim.copy(alpha = state.wallpaperScrimAlpha)))
-                        } else {
-                            Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+        androidx.compose.runtime.DisposableEffect(activity) {
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && activity != null) {
+                val wm = activity.windowManager
+                val listener = java.util.function.Consumer<Boolean> { enabled ->
+                    isCrossWindowBlurSupported = enabled
+                }
+                runCatching { wm.addCrossWindowBlurEnabledListener(activity.mainExecutor, listener) }
+                onDispose {
+                    runCatching { wm.removeCrossWindowBlurEnabledListener(listener) }
+                    activity.window?.let { win ->
+                        runCatching {
+                            val lp = win.attributes
+                            val flagCleared = lp.flags and android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
+                            if (lp.flags != flagCleared || lp.blurBehindRadius != 0) {
+                                lp.flags = flagCleared
+                                lp.blurBehindRadius = 0
+                                win.attributes = lp
+                            }
                         }
                     }
                 }
+            } else {
+                onDispose {}
+            }
+        }
 
-                Scaffold(
-                    containerColor = Color.Transparent,
-                    bottomBar = {
-                        val isHomeEditing = footerTab == AppTab.HOME && state.isEditingShortcuts
-                        FloatingPillFooter(
-                            currentTab = footerTab,
-                            pagerPositionProvider = { pagerState.currentPage + pagerState.currentPageOffsetFraction },
-                            onSelectTab = { tab ->
-                                focusManager.clearFocus(force = true)
-                                keyboard?.hide()
-                                if (state.isEditingShortcuts) vm.exitShortcutEditMode()
-                                if (state.isEditingWidgets) vm.exitWidgetEditMode()
-                                scope.launch { pagerState.animateScrollToPage(tab.ordinal) }
-                            },
-                            onActionClick = {
-                                focusManager.clearFocus(force = true)
-                                keyboard?.hide()
-                                if (isHomeEditing) {
-                                    vm.exitShortcutEditMode()
-                                    return@FloatingPillFooter
-                                }
-                                if (state.isEditingShortcuts) vm.exitShortcutEditMode()
-                                if (state.isEditingWidgets) vm.exitWidgetEditMode()
-                                when (footerTab) {
-                                    AppTab.HOME -> vm.openSearchSheet(autoFocus = true)
-                                    AppTab.WIDGETS -> if (appWidgetManager != null) vm.openWidgetPicker(appWidgetManager)
-                                    AppTab.DISCOVER -> vm.openAddWebsiteSheet(null)
-                                    AppTab.SETTINGS -> vm.openSettingsSearch()
-                                }
-                            },
-                            useTranslucentBg = isWallpaperMode,
-                            isEditing = isHomeEditing
-                        )
+        val isAnyModalSheetOpen = state.showNameSheet ||
+            state.showSettingsSearchSheet ||
+            state.showAddWebsiteSheet ||
+            state.activeSettingsCategory != null ||
+            state.showHiddenAppsSheet ||
+            state.showWidgetPickerSheet ||
+            state.showIconPackSheet ||
+            state.editingWidget != null ||
+            state.editingShortcutSlot != null ||
+            state.iconPickerTargetApp != null
+        val dialogFallbackBlurActive = activeDialogCount > 0 && !isCrossWindowBlurSupported
+        val modalBackdropBlurDp by androidx.compose.animation.core.animateDpAsState(
+            targetValue = if (isAnyModalSheetOpen || dialogFallbackBlurActive) 16.dp else 0.dp,
+            animationSpec = androidx.compose.animation.core.tween(if (state.responsiveMotion) 180 else 90),
+            label = "modalBackdropBlur"
+        )
+        val drawerBlurDp = (kotlin.math.round(drawerProgress.value * 16f * 2f) / 2f).dp
+        val activeOverlayBlurDp = if (modalBackdropBlurDp >= drawerBlurDp) modalBackdropBlurDp else drawerBlurDp
+        val userBlurAmountPx = with(density) { (state.wallpaperScrimAlpha * 28f).dp.toPx().toInt() }.coerceIn(0, 140)
+        val overlaySystemBlurPx = with(density) { activeOverlayBlurDp.toPx().toInt() }.coerceIn(0, 140)
+        LaunchedEffect(state.wallpaperMode, state.wallpaperEffect, userBlurAmountPx, overlaySystemBlurPx, isCrossWindowBlurSupported, isActivityStarted) {
+            val win = activity?.window ?: return@LaunchedEffect
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+                val userSystemBlur = if (state.wallpaperMode == com.daylight.hub.data.WallpaperMode.SYSTEM &&
+                    state.wallpaperEffect == com.daylight.hub.data.WallpaperEffect.BLUR
+                ) userBlurAmountPx else 0
+                val sheetSystemBlur = if (state.wallpaperMode == com.daylight.hub.data.WallpaperMode.SYSTEM) {
+                    overlaySystemBlurPx
+                } else 0
+                val targetRadius = if (isActivityStarted && isCrossWindowBlurSupported) {
+                    maxOf(userSystemBlur, sheetSystemBlur).coerceIn(0, 140)
+                } else 0
+                val shouldBlurSystem = targetRadius > 0
+                runCatching {
+                    val lp = win.attributes
+                    val targetFlags = if (shouldBlurSystem) {
+                        lp.flags or android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND
+                    } else {
+                        lp.flags and android.view.WindowManager.LayoutParams.FLAG_BLUR_BEHIND.inv()
                     }
-                ) { innerPadding ->
+                    if (lp.flags != targetFlags || lp.blurBehindRadius != targetRadius) {
+                        lp.flags = targetFlags
+                        lp.blurBehindRadius = targetRadius
+                        win.attributes = lp
+                    }
+                }
+            }
+        }
+
+        // Pre-API-31 software blur cache for custom photo wallpapers (API 31+ uses GPU Modifier.blur)
+        var legacyBlurredCustomBmp by remember(state.customWallpaperBitmap) {
+            mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null)
+        }
+        val legacyBlurRadius = ((state.wallpaperScrimAlpha * 10f) + 0.5f).toInt().coerceIn(0, 10)
+        LaunchedEffect(state.wallpaperMode, state.wallpaperEffect, state.customWallpaperBitmap, legacyBlurRadius) {
+            val bmp = state.customWallpaperBitmap
+            if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S &&
+                state.wallpaperMode == com.daylight.hub.data.WallpaperMode.CUSTOM &&
+                state.wallpaperEffect == com.daylight.hub.data.WallpaperEffect.BLUR &&
+                bmp != null &&
+                legacyBlurRadius > 0
+            ) {
+                legacyBlurredCustomBmp = withContext(Dispatchers.Default) {
+                    DeviceHelper.blurBitmapFast(bmp, legacyBlurRadius)
+                }
+            } else {
+                legacyBlurredCustomBmp = null
+            }
+        }
+
+        val effectOverlayColor: Color = when (state.wallpaperEffect) {
+            com.daylight.hub.data.WallpaperEffect.DARK -> Color.Black.copy(alpha = state.wallpaperScrimAlpha)
+            com.daylight.hub.data.WallpaperEffect.LIGHT -> Color.White.copy(alpha = state.wallpaperScrimAlpha)
+            com.daylight.hub.data.WallpaperEffect.AUTO -> {
+                val darkBg = wallpaperBaseColor?.let { isColorDark(it) } ?: isDark
+                (if (darkBg) Color.Black else Color.White).copy(alpha = state.wallpaperScrimAlpha)
+            }
+            com.daylight.hub.data.WallpaperEffect.BLUR -> {
+                val useFrostedFallback = state.wallpaperMode == com.daylight.hub.data.WallpaperMode.SYSTEM &&
+                    !isCrossWindowBlurSupported
+                if (useFrostedFallback) {
+                    (if (isDark) Color.Black else Color.White).copy(alpha = state.wallpaperScrimAlpha * 0.30f)
+                } else {
+                    Color.Transparent
+                }
+            }
+        }
+
+        val anySheetOpen = isDrawerVisible || isAnyModalSheetOpen
+        val useLightStatusBarIcons = !isColorDark(MaterialTheme.colorScheme.onBackground)
+        val useLightNavBarIcons = if (anySheetOpen) {
+            isColorDark(MaterialTheme.colorScheme.surfaceContainerLow)
+        } else {
+            useLightStatusBarIcons
+        }
+        LaunchedEffect(useLightStatusBarIcons, useLightNavBarIcons) {
+            activity?.enableEdgeToEdge(
+                statusBarStyle = if (useLightStatusBarIcons) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT),
+                navigationBarStyle = if (useLightNavBarIcons) SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                else SystemBarStyle.light(android.graphics.Color.TRANSPARENT, android.graphics.Color.TRANSPARENT)
+            )
+        }
+        val scrubTargetState = remember { mutableStateOf<Float?>(null) }
+        LaunchedEffect(pagerState) {
+            snapshotFlow { scrubTargetState.value }
+                .collectLatest { target ->
+                    if (target != null) {
+                        val clamped = target.coerceIn(0f, (tabs.size - 1).toFloat())
+                        val nearest = kotlin.math.round(clamped).toInt().coerceIn(0, tabs.lastIndex)
+                        val offsetFraction = (clamped - nearest).coerceIn(-0.5f, 0.5f)
+                        runCatching { pagerState.scrollToPage(nearest, offsetFraction) }
+                    }
+                }
+        }
+
+        androidx.compose.runtime.CompositionLocalProvider(
+            com.daylight.hub.ui.components.LocalDialogBlurTracker provides onDialogBlurDelta
+        ) {
+            ProvideMotionConfig(hapticsEnabled = state.hapticsEnabled, responsiveMotion = state.responsiveMotion) {
+                Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                    val userCustomBlurDp = if (state.wallpaperEffect == com.daylight.hub.data.WallpaperEffect.BLUR) {
+                        (state.wallpaperScrimAlpha * 28f).dp
+                    } else 0.dp
+                    val effectiveCustomBlurDp = maxOf(userCustomBlurDp, activeOverlayBlurDp)
+                    val scaffoldBlurMod = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && activeOverlayBlurDp >= 0.5.dp) {
+                        Modifier.blur(
+                            radius = activeOverlayBlurDp,
+                            edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle
+                        )
+                    } else Modifier
+
+                    androidx.compose.animation.Crossfade(
+                        targetState = state.wallpaperMode,
+                        animationSpec = androidx.compose.animation.core.tween(if (state.responsiveMotion) 220 else 100),
+                        modifier = Modifier.fillMaxSize().clipToBounds(),
+                        label = "wallpaperModeFade"
+                    ) { mode ->
+                        when (mode) {
+                            WallpaperMode.SOLID -> Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+                            WallpaperMode.SYSTEM -> {
+                                Box(modifier = Modifier.fillMaxSize().background(effectOverlayColor))
+                            }
+                            WallpaperMode.CUSTOM -> {
+                                val bmp = state.customWallpaperBitmap
+                                if (bmp != null) {
+                                    val isBlurEffect = state.wallpaperEffect == com.daylight.hub.data.WallpaperEffect.BLUR
+                                    val shownBmp = if (isBlurEffect && android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.S) {
+                                        legacyBlurredCustomBmp ?: bmp
+                                    } else {
+                                        bmp
+                                    }
+                                    val imgBlurMod = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && effectiveCustomBlurDp >= 0.5.dp) {
+                                        Modifier.blur(
+                                            radius = effectiveCustomBlurDp,
+                                            edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle
+                                        )
+                                    } else {
+                                        Modifier
+                                    }
+                                    Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                                        Image(
+                                            bitmap = shownBmp,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier.fillMaxSize().then(imgBlurMod)
+                                        )
+                                        Box(modifier = Modifier.fillMaxSize().background(effectOverlayColor))
+                                    }
+                                } else {
+                                    Box(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background))
+                                }
+                            }
+                        }
+                    }
+
+                    Scaffold(
+                        modifier = Modifier.fillMaxSize().clipToBounds().then(scaffoldBlurMod),
+                        containerColor = Color.Transparent,
+                        bottomBar = {
+                            val isHomeEditing = footerTab == AppTab.HOME && state.isEditingShortcuts
+                            FloatingPillFooter(
+                                currentTab = footerTab,
+                                pagerPositionProvider = { pagerState.currentPage + pagerState.currentPageOffsetFraction },
+                                onSelectTab = { tab ->
+                                    scrubTargetState.value = null
+                                    focusManager.clearFocus(force = true)
+                                    keyboard?.hide()
+                                    if (state.isEditingShortcuts) vm.exitShortcutEditMode()
+                                    if (state.isEditingWidgets) vm.exitWidgetEditMode()
+                                    scope.launch { pagerState.animateScrollToPage(tab.ordinal) }
+                                },
+                                onScrubStart = {
+                                    focusManager.clearFocus(force = true)
+                                    keyboard?.hide()
+                                    if (state.isEditingShortcuts) vm.exitShortcutEditMode()
+                                    if (state.isEditingWidgets) vm.exitWidgetEditMode()
+                                },
+                                onScrubPage = { fractionalPage ->
+                                    scrubTargetState.value = fractionalPage
+                                },
+                                onActionClick = {
+                                    focusManager.clearFocus(force = true)
+                                    keyboard?.hide()
+                                    if (isHomeEditing) {
+                                        vm.exitShortcutEditMode()
+                                        return@FloatingPillFooter
+                                    }
+                                    if (state.isEditingShortcuts) vm.exitShortcutEditMode()
+                                    if (state.isEditingWidgets) vm.exitWidgetEditMode()
+                                    when (footerTab) {
+                                        AppTab.HOME -> vm.openSearchSheet(autoFocus = true)
+                                        AppTab.WIDGETS -> if (appWidgetManager != null) vm.openWidgetPicker(appWidgetManager)
+                                        AppTab.DISCOVER -> vm.openAddWebsiteSheet(null)
+                                        AppTab.SETTINGS -> vm.openSettingsSearch()
+                                    }
+                                },
+                                useTranslucentBg = isWallpaperMode,
+                                isEditing = isHomeEditing
+                            )
+                        }
+                    ) { innerPadding ->
                     HorizontalPager(
                         state = pagerState,
                         beyondViewportPageCount = 1,
@@ -760,193 +995,225 @@ fun DaylightApp(
             }
 
             // Sheets
+            val stackedDialogBlurMod = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && dialogFallbackBlurActive) {
+                Modifier.blur(12.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle)
+            } else Modifier
+
             val activeCategory = state.activeSettingsCategory
             if (activeCategory != null) {
-                SettingsCategorySheet(
-                    category = activeCategory,
-                    state = state,
-                    onEditName = { vm.dismissSettingsCategory(); vm.openNameSheet() },
-                    onGreetingStyleChange = vm::setGreetingStyle,
-                    onPaletteChange = vm::setThemePalette,
-                    onThemeModeChange = vm::setThemeMode,
-                    onMatchIconPackToThemeChange = vm::setMatchIconPackToTheme,
-                    onWallpaperModeChange = vm::setWallpaperMode,
-                    onPickGalleryWallpaper = onPickGalleryWallpaper,
-                    onOpenSystemWallpaperPicker = {
-                        onSetSuppressHomeReset(true)
-                        if (!DeviceHelper.openSystemWallpaperPicker(context)) {
-                            onSetSuppressHomeReset(false)
-                        }
-                    },
-                    onWallpaperScrimChange = vm::setWallpaperScrim,
-                    onOpenIconPackPicker = { vm.openIconPackSheet() },
-                    onIconShapeChange = vm::setAppIconShape,
-                    onDrawerIconSizeChange = vm::setDrawerIconSize,
-                    onShowDrawerLabelsChange = vm::setShowDrawerLabels,
-                    onOpenHiddenApps = { vm.dismissSettingsCategory(); vm.openHiddenAppsSheet() },
-                    onShortcutGridChange = vm::setShortcutGrid,
-                    onShortcutLayoutChange = vm::setShortcutLayoutStyle,
-                    onShowShortcutLabelsChange = vm::setShowShortcutLabels,
-                    onHomeIconSizeChange = vm::setHomeIconSize,
-                    onDiscoverSearchEngineChange = vm::setDiscoverSearchEngine,
-                    onDiscoverMatchHomeLayoutChange = vm::setDiscoverMatchHomeLayout,
-                    onDiscoverColsChange = vm::setDiscoverColumns,
-                    onDiscoverLayoutChange = vm::setDiscoverLayoutStyle,
-                    onShowDiscoverLabelsChange = vm::setShowDiscoverLabels,
-                    onShowDiscoverSearchBarChange = vm::setShowDiscoverSearchBar,
-                    onShowDiscoverAddTileChange = vm::setShowDiscoverAddTile,
-                    onAutoSyncFaviconsChange = vm::setAutoSyncFavicons,
-                    onSyncDiscoverIconsNow = { vm.syncAllDiscoverIconsNow(forceRefresh = true) },
-                    onAddDiscoverWebsite = { vm.dismissSettingsCategory(); vm.openAddWebsiteSheet(null) },
-                    onResetDiscoverSites = vm::resetDiscoverSites,
-                    onHapticsChange = vm::setHapticsEnabled,
-                    onResponsiveMotionChange = vm::setResponsiveMotion,
-                    onBackupToFile = onBackupToFile,
-                    onRestoreFromFile = onRestoreFromFile,
-                    onResetDefaults = { vm.resetDefaults(onDeleteWidgetId) },
-                    onDismiss = vm::dismissSettingsCategory
-                )
+                val settingsBehindBlur = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && state.showIconPackSheet) {
+                    Modifier.blur(12.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle)
+                } else stackedDialogBlurMod
+                Box(modifier = Modifier.fillMaxSize().clipToBounds().then(settingsBehindBlur)) {
+                    SettingsCategorySheet(
+                        category = activeCategory,
+                        state = state,
+                        onEditName = { vm.dismissSettingsCategory(); vm.openNameSheet() },
+                        onGreetingStyleChange = vm::setGreetingStyle,
+                        onPaletteChange = vm::setThemePalette,
+                        onThemeModeChange = vm::setThemeMode,
+                        onMatchIconPackToThemeChange = vm::setMatchIconPackToTheme,
+                        onWallpaperModeChange = vm::setWallpaperMode,
+                        onPickGalleryWallpaper = onPickGalleryWallpaper,
+                        onOpenSystemWallpaperPicker = {
+                            onSetSuppressHomeReset(true)
+                            if (!DeviceHelper.openSystemWallpaperPicker(context)) {
+                                onSetSuppressHomeReset(false)
+                            }
+                        },
+                        onWallpaperEffectChange = vm::setWallpaperEffect,
+                        onWallpaperScrimChange = vm::setWallpaperScrim,
+                        onOpenIconPackPicker = { vm.openIconPackSheet() },
+                        onIconShapeChange = vm::setAppIconShape,
+                        onDrawerIconSizeChange = vm::setDrawerIconSize,
+                        onShowDrawerLabelsChange = vm::setShowDrawerLabels,
+                        onOpenHiddenApps = { vm.dismissSettingsCategory(); vm.openHiddenAppsSheet() },
+                        onShortcutGridChange = vm::setShortcutGrid,
+                        onShortcutLayoutChange = vm::setShortcutLayoutStyle,
+                        onShowShortcutLabelsChange = vm::setShowShortcutLabels,
+                        onHomeIconSizeChange = vm::setHomeIconSize,
+                        onDiscoverSearchEngineChange = vm::setDiscoverSearchEngine,
+                        onDiscoverMatchHomeLayoutChange = vm::setDiscoverMatchHomeLayout,
+                        onDiscoverColsChange = vm::setDiscoverColumns,
+                        onDiscoverLayoutChange = vm::setDiscoverLayoutStyle,
+                        onShowDiscoverLabelsChange = vm::setShowDiscoverLabels,
+                        onShowDiscoverSearchBarChange = vm::setShowDiscoverSearchBar,
+                        onShowDiscoverAddTileChange = vm::setShowDiscoverAddTile,
+                        onAutoSyncFaviconsChange = vm::setAutoSyncFavicons,
+                        onSyncDiscoverIconsNow = { vm.syncAllDiscoverIconsNow(forceRefresh = true) },
+                        onAddDiscoverWebsite = { vm.dismissSettingsCategory(); vm.openAddWebsiteSheet(null) },
+                        onResetDiscoverSites = vm::resetDiscoverSites,
+                        onHapticsChange = vm::setHapticsEnabled,
+                        onResponsiveMotionChange = vm::setResponsiveMotion,
+                        onBackupToFile = onBackupToFile,
+                        onRestoreFromFile = onRestoreFromFile,
+                        onResetDefaults = { vm.resetDefaults(onDeleteWidgetId) },
+                        onDismiss = vm::dismissSettingsCategory
+                    )
+                }
             }
 
             if (state.showNameSheet) {
-                NameSetupSheet(
-                    currentName = state.userName,
-                    isFirstLaunch = !state.hasCompletedNameSetup,
-                    greetingPrefix = greetingPair.first,
-                    onSave = vm::saveUserName,
-                    onDismiss = vm::dismissNameSheet
-                )
+                Box(modifier = Modifier.fillMaxSize().clipToBounds().then(stackedDialogBlurMod)) {
+                    NameSetupSheet(
+                        currentName = state.userName,
+                        isFirstLaunch = !state.hasCompletedNameSetup,
+                        greetingPrefix = greetingPair.first,
+                        onSave = vm::saveUserName,
+                        onDismiss = vm::dismissNameSheet
+                    )
+                }
             }
 
             if (isDrawerVisible) {
-                SearchAppDrawerSheet(
-                    state = state,
-                    progress = drawerProgress,
-                    isOpen = state.showSearchSheet,
-                    autoFocus = state.autoFocusSearchSheet,
-                    onDragDelta = { deltaY, heightPx ->
-                        drawerSettleJob?.cancel()
-                        val next = (drawerProgress.value - deltaY / heightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
-                        scope.launch(start = CoroutineStart.UNDISPATCHED) { drawerProgress.snapTo(next) }
-                    },
-                    onDragEnd = { velocityY, heightPx ->
-                        val shouldOpen = if (state.showSearchSheet) {
-                            velocityY < 650f && (velocityY <= -650f || drawerProgress.value >= 0.76f)
-                        } else {
-                            velocityY < -650f || (velocityY <= 650f && drawerProgress.value >= 0.24f)
-                        }
-                        animateDrawerTo(shouldOpen, velocityY, heightPx)
-                    },
-                    onLaunchApp = { app ->
-                        vm.dismissSearchSheet()
-                        DeviceHelper.launchAppPackage(context, app.packageName)
-                    },
-                    onEditAppIcon = { app -> vm.openIconPickerForApp(app) },
-                    onShareAppApk = { app, label ->
-                        scope.launch {
-                            DeviceHelper.shareAppApk(context, app.packageName, label)
-                        }
-                    },
-                    appWidgetManager = appWidgetManager,
-                    onAddIconWidget = { app, label ->
-                        vm.addAppIconWidget(app.packageName, label)
-                        vm.dismissSearchSheet()
-                        scope.launch { pagerState.animateScrollToPage(AppTab.WIDGETS.ordinal) }
-                    },
-                    onAddShortcutWidget = { app, sc ->
-                        vm.addAppShortcutWidget(app.packageName, sc.id, sc.label)
-                        vm.dismissSearchSheet()
-                        scope.launch { pagerState.animateScrollToPage(AppTab.WIDGETS.ordinal) }
-                    },
-                    onAddSystemWidget = { item ->
-                        vm.dismissSearchSheet()
-                        scope.launch { pagerState.animateScrollToPage(AppTab.WIDGETS.ordinal) }
-                        onBindSystemWidget(item)
-                    },
-                    onHideApp = { app, label -> vm.hideApp(app.packageName, label) },
-                    onRenameApp = { pkg, newName -> vm.renameApp(pkg, newName) },
-                    onSetDefaultLauncher = onRequestDefaultLauncher,
-                    onDismiss = vm::dismissSearchSheet
-                )
+                val drawerBehindBlur = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S && state.iconPickerTargetApp != null) {
+                    Modifier.blur(12.dp, edgeTreatment = androidx.compose.ui.draw.BlurredEdgeTreatment.Rectangle)
+                } else stackedDialogBlurMod
+                Box(modifier = Modifier.fillMaxSize().clipToBounds().then(drawerBehindBlur)) {
+                    SearchAppDrawerSheet(
+                        state = state,
+                        progress = drawerProgress,
+                        isOpen = state.showSearchSheet,
+                        autoFocus = state.autoFocusSearchSheet,
+                        onDragDelta = { deltaY, heightPx ->
+                            drawerSettleJob?.cancel()
+                            val next = (drawerProgress.value - deltaY / heightPx.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                            scope.launch(start = CoroutineStart.UNDISPATCHED) { drawerProgress.snapTo(next) }
+                        },
+                        onDragEnd = { velocityY, heightPx ->
+                            val shouldOpen = if (state.showSearchSheet) {
+                                velocityY < 650f && (velocityY <= -650f || drawerProgress.value >= 0.76f)
+                            } else {
+                                velocityY < -650f || (velocityY <= 650f && drawerProgress.value >= 0.24f)
+                            }
+                            animateDrawerTo(shouldOpen, velocityY, heightPx)
+                        },
+                        onLaunchApp = { app ->
+                            vm.dismissSearchSheet()
+                            DeviceHelper.launchAppPackage(context, app.packageName)
+                        },
+                        onEditAppIcon = { app -> vm.openIconPickerForApp(app) },
+                        onShareAppApk = { app, label ->
+                            scope.launch {
+                                DeviceHelper.shareAppApk(context, app.packageName, label)
+                            }
+                        },
+                        appWidgetManager = appWidgetManager,
+                        onAddIconWidget = { app, label ->
+                            vm.addAppIconWidget(app.packageName, label)
+                            vm.dismissSearchSheet()
+                            scope.launch { pagerState.animateScrollToPage(AppTab.WIDGETS.ordinal) }
+                        },
+                        onAddShortcutWidget = { app, sc ->
+                            vm.addAppShortcutWidget(app.packageName, sc.id, sc.label)
+                            vm.dismissSearchSheet()
+                            scope.launch { pagerState.animateScrollToPage(AppTab.WIDGETS.ordinal) }
+                        },
+                        onAddSystemWidget = { item ->
+                            vm.dismissSearchSheet()
+                            scope.launch { pagerState.animateScrollToPage(AppTab.WIDGETS.ordinal) }
+                            onBindSystemWidget(item)
+                        },
+                        onHideApp = { app, label -> vm.hideApp(app.packageName, label) },
+                        onRenameApp = { pkg, newName -> vm.renameApp(pkg, newName) },
+                        onSetDefaultLauncher = onRequestDefaultLauncher,
+                        onDismiss = vm::dismissSearchSheet
+                    )
+                }
             }
 
             if (state.showAddWebsiteSheet) {
                 val editSite = state.editingWebsite
-                AddEditWebsiteSheet(
-                    existingSite = editSite,
-                    existingFavicon = editSite?.host?.let { state.faviconMap[it] },
-                    onSave = { title, normalizedUrl ->
-                        vm.upsertWebsite(title, normalizedUrl, editSite?.id)
-                    },
-                    onDismiss = vm::dismissAddWebsiteSheet
-                )
+                Box(modifier = Modifier.fillMaxSize().clipToBounds().then(stackedDialogBlurMod)) {
+                    AddEditWebsiteSheet(
+                        existingSite = editSite,
+                        existingFavicon = editSite?.host?.let { state.faviconMap[it] },
+                        onSave = { title, normalizedUrl ->
+                            vm.upsertWebsite(title, normalizedUrl, editSite?.id)
+                        },
+                        onDismiss = vm::dismissAddWebsiteSheet
+                    )
+                }
             }
 
             val iconTargetApp = state.iconPickerTargetApp
             if (iconTargetApp != null) {
-                IconPickerSheet(
-                    app = iconTargetApp,
-                    displayLabel = state.customAppLabels[iconTargetApp.packageName] ?: iconTargetApp.label,
-                    iconShape = state.appIconShape,
-                    availablePacks = state.availableIconPacks,
-                    defaultPackPackage = state.selectedIconPackPackage,
-                    onApplyCustomIcon = { packPkg, drawableName ->
-                        vm.setCustomAppIcon(iconTargetApp.packageName, packPkg, drawableName)
-                    },
-                    onDismiss = vm::dismissIconPicker
-                )
+                Box(modifier = Modifier.fillMaxSize().clipToBounds().then(stackedDialogBlurMod)) {
+                    IconPickerSheet(
+                        app = iconTargetApp,
+                        displayLabel = state.customAppLabels[iconTargetApp.packageName] ?: iconTargetApp.label,
+                        iconShape = state.appIconShape,
+                        availablePacks = state.availableIconPacks,
+                        defaultPackPackage = state.selectedIconPackPackage,
+                        onApplyCustomIcon = { packPkg, drawableName ->
+                            vm.setCustomAppIcon(iconTargetApp.packageName, packPkg, drawableName)
+                        },
+                        onDismiss = vm::dismissIconPicker
+                    )
+                }
             }
 
             if (state.showSettingsSearchSheet) {
-                SettingsSearchSheet(
-                    onSelectDestination = { dest ->
-                        vm.dismissSettingsSearch()
-                        vm.openSettingsCategory(dest.category)
-                    },
-                    onDismiss = vm::dismissSettingsSearch
-                )
+                Box(modifier = Modifier.fillMaxSize().clipToBounds().then(stackedDialogBlurMod)) {
+                    SettingsSearchSheet(
+                        onSelectDestination = { dest ->
+                            vm.dismissSettingsSearch()
+                            vm.openSettingsCategory(dest.category)
+                        },
+                        onDismiss = vm::dismissSettingsSearch
+                    )
+                }
             }
 
             if (state.showHiddenAppsSheet) {
-                HiddenAppsSheet(
-                    hiddenApps = state.hiddenApps,
-                    installedApps = state.installedApps,
-                    customLabels = state.customAppLabels,
-                    iconShape = state.appIconShape,
-                    onUnhide = vm::unhideApp,
-                    onDismiss = vm::dismissHiddenAppsSheet
-                )
+                Box(modifier = Modifier.fillMaxSize().clipToBounds().then(stackedDialogBlurMod)) {
+                    HiddenAppsSheet(
+                        hiddenApps = state.hiddenApps,
+                        installedApps = state.installedApps,
+                        customLabels = state.customAppLabels,
+                        iconShape = state.appIconShape,
+                        onUnhide = vm::unhideApp,
+                        onDismiss = vm::dismissHiddenAppsSheet
+                    )
+                }
             }
 
             if (state.showWidgetPickerSheet) {
-                WidgetPickerSheet(
-                    state = state,
-                    onAddSystemWidget = onBindSystemWidget,
-                    onAddFocusWidget = vm::addBuiltinFocusWidget,
-                    onDismiss = vm::dismissWidgetPicker
-                )
+                Box(modifier = Modifier.fillMaxSize().clipToBounds().then(stackedDialogBlurMod)) {
+                    WidgetPickerSheet(
+                        state = state,
+                        onAddSystemWidget = onBindSystemWidget,
+                        onAddFocusWidget = vm::addBuiltinFocusWidget,
+                        onDismiss = vm::dismissWidgetPicker
+                    )
+                }
             }
 
             if (state.showIconPackSheet) {
-                IconPackPickerSheet(
-                    currentPackage = state.selectedIconPackPackage,
-                    packs = state.availableIconPacks,
-                    onSelect = vm::selectIconPack,
-                    onDismiss = vm::dismissIconPackSheet
-                )
+                Box(modifier = Modifier.fillMaxSize().clipToBounds().then(stackedDialogBlurMod)) {
+                    IconPackPickerSheet(
+                        currentPackage = state.selectedIconPackPackage,
+                        packs = state.availableIconPacks,
+                        onSelect = vm::selectIconPack,
+                        onDismiss = vm::dismissIconPackSheet
+                    )
+                }
             }
 
             val slotIdx = state.editingShortcutSlot
             if (slotIdx != null) {
-                ShortcutCustomizerSheet(
-                    slotIndex = slotIdx,
-                    currentSlot = state.shortcuts.find { it.slotIndex == slotIdx },
-                    iconShape = state.appIconShape,
-                    installedApps = state.installedApps,
-                    customLabels = state.customAppLabels,
-                    onSelectType = { type, label, pkg -> vm.updateShortcutSlot(slotIdx, type, label, pkg) },
-                    onDismiss = vm::dismissShortcutEditor
-                )
+                Box(modifier = Modifier.fillMaxSize().clipToBounds().then(stackedDialogBlurMod)) {
+                    ShortcutCustomizerSheet(
+                        slotIndex = slotIdx,
+                        currentSlot = state.shortcuts.find { it.slotIndex == slotIdx },
+                        iconShape = state.appIconShape,
+                        installedApps = state.installedApps,
+                        customLabels = state.customAppLabels,
+                        onSelectType = { type, label, pkg -> vm.updateShortcutSlot(slotIdx, type, label, pkg) },
+                        onDismiss = vm::dismissShortcutEditor
+                    )
+                }
+            }
             }
         }
     }

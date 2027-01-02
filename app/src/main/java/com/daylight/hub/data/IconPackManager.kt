@@ -62,7 +62,8 @@ class LoadedIconPack(
             val resId = resolveDrawableId(drawableName)
             if (resId != 0) {
                 runCatching {
-                    val d = resources.getDrawable(resId, null)
+                    val raw = resources.getDrawable(resId, null)
+                    val d = raw.constantState?.newDrawable(resources)?.mutate() ?: raw.mutate()
                     return if (tint != null) {
                         IconPackManager.recolorDrawableToPreset(d, tint, 128)
                     } else {
@@ -97,7 +98,9 @@ class LoadedIconPack(
             val backName = iconBacks[abs(seedPkg.hashCode()) % iconBacks.size]
             val backId = resources.getIdentifier(backName, "drawable", packageName)
             if (backId != 0) {
-                val backBmp = renderDrawableToBitmap(resources.getDrawable(backId, null), size)
+                val rawBack = resources.getDrawable(backId, null)
+                val backDrawable = rawBack.constantState?.newDrawable(resources)?.mutate() ?: rawBack.mutate()
+                val backBmp = renderDrawableToBitmap(backDrawable, size)
                 canvas.drawBitmap(backBmp, 0f, 0f, paint)
             }
         }
@@ -115,7 +118,9 @@ class LoadedIconPack(
         if (iconMask != null) {
             val maskId = resources.getIdentifier(iconMask, "drawable", packageName)
             if (maskId != 0) {
-                val maskBmp = renderDrawableToBitmap(resources.getDrawable(maskId, null), size)
+                val rawMask = resources.getDrawable(maskId, null)
+                val maskDrawable = rawMask.constantState?.newDrawable(resources)?.mutate() ?: rawMask.mutate()
+                val maskBmp = renderDrawableToBitmap(maskDrawable, size)
                 val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
                 }
@@ -129,7 +134,9 @@ class LoadedIconPack(
         if (iconUpon != null) {
             val uponId = resources.getIdentifier(iconUpon, "drawable", packageName)
             if (uponId != 0) {
-                val uponBmp = renderDrawableToBitmap(resources.getDrawable(uponId, null), size)
+                val rawUpon = resources.getDrawable(uponId, null)
+                val uponDrawable = rawUpon.constantState?.newDrawable(resources)?.mutate() ?: rawUpon.mutate()
+                val uponBmp = renderDrawableToBitmap(uponDrawable, size)
                 canvas.drawBitmap(uponBmp, 0f, 0f, paint)
             }
         }
@@ -236,7 +243,7 @@ object IconPackManager {
                                     ?: parser.getAttributeValue(null, "img")
                             }
                             "scale" -> {
-                                scale = parser.getAttributeValue(null, "factor")?.toFloatOrNull() ?: 1.0f
+                                scale = parser.getAttributeValue(null, "factor")?.toFloatOrNull()?.takeIf { it.isFinite() } ?: 1.0f
                             }
                         }
                     }
@@ -264,26 +271,30 @@ object IconPackManager {
             val found = LinkedHashSet<String>()
 
             // 1. Try res/xml/drawable.xml or assets/drawable.xml
-            withXmlOrAssetParser(res, packPackage, "drawable") { drawableXmlParser ->
-                var event = drawableXmlParser.eventType
-                while (event != XmlPullParser.END_DOCUMENT) {
-                    if (event == XmlPullParser.START_TAG && drawableXmlParser.name == "item") {
-                        val name = drawableXmlParser.getAttributeValue(null, "drawable")
-                        if (!name.isNullOrBlank()) found.add(name)
+            runCatching {
+                withXmlOrAssetParser(res, packPackage, "drawable") { drawableXmlParser ->
+                    var event = drawableXmlParser.eventType
+                    while (event != XmlPullParser.END_DOCUMENT) {
+                        if (event == XmlPullParser.START_TAG && drawableXmlParser.name == "item") {
+                            val name = drawableXmlParser.getAttributeValue(null, "drawable")
+                            if (!name.isNullOrBlank()) found.add(name)
+                        }
+                        event = drawableXmlParser.next()
                     }
-                    event = drawableXmlParser.next()
                 }
             }
 
             // 2. Also include unique drawables referenced in appfilter.xml
-            withXmlOrAssetParser(res, packPackage, "appfilter") { filterParser ->
-                var event = filterParser.eventType
-                while (event != XmlPullParser.END_DOCUMENT) {
-                    if (event == XmlPullParser.START_TAG && filterParser.name == "item") {
-                        val name = filterParser.getAttributeValue(null, "drawable")
-                        if (!name.isNullOrBlank()) found.add(name)
+            runCatching {
+                withXmlOrAssetParser(res, packPackage, "appfilter") { filterParser ->
+                    var event = filterParser.eventType
+                    while (event != XmlPullParser.END_DOCUMENT) {
+                        if (event == XmlPullParser.START_TAG && filterParser.name == "item") {
+                            val name = filterParser.getAttributeValue(null, "drawable")
+                            if (!name.isNullOrBlank()) found.add(name)
+                        }
+                        event = filterParser.next()
                     }
-                    event = filterParser.next()
                 }
             }
 
@@ -302,7 +313,8 @@ object IconPackManager {
             val res = context.packageManager.getResourcesForApplication(packPackage)
             val id = res.getIdentifier(drawableName, "drawable", packPackage)
             if (id == 0) return null
-            val d = res.getDrawable(id, null)
+            val rawDrawable = res.getDrawable(id, null)
+            val d = rawDrawable.constantState?.newDrawable(res)?.mutate() ?: rawDrawable.mutate()
             if (tint != null) {
                 recolorDrawableToPreset(d, tint, size)
             } else {

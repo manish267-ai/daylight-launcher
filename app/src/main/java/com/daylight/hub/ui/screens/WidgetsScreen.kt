@@ -35,6 +35,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -70,6 +71,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -310,10 +312,14 @@ fun WidgetsScreen(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
+            val headingColor = MaterialTheme.colorScheme.onBackground
             Text(
                 text = "Widgets",
-                style = MaterialTheme.typography.displayMedium.copy(fontSize = 32.sp),
-                color = MaterialTheme.colorScheme.onBackground,
+                style = MaterialTheme.typography.displayMedium.copy(
+                    fontSize = 32.sp,
+                    shadow = com.daylight.hub.ui.theme.wallpaperTextShadow(headingColor, strong = true)
+                ),
+                color = headingColor,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -322,12 +328,12 @@ fun WidgetsScreen(
             val leftTargetBg = when {
                 !isEditing -> MaterialTheme.colorScheme.primary
                 selectedWidget != null -> MaterialTheme.colorScheme.error
-                else -> MaterialTheme.colorScheme.error.copy(alpha = 0.42f)
+                else -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f)
             }
             val leftTargetFg = when {
                 !isEditing -> MaterialTheme.colorScheme.onPrimary
                 selectedWidget != null -> MaterialTheme.colorScheme.onError
-                else -> MaterialTheme.colorScheme.onError.copy(alpha = 0.72f)
+                else -> MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.58f)
             }
             val leftBg by animateColorAsState(
                 targetValue = leftTargetBg,
@@ -393,6 +399,22 @@ fun WidgetsScreen(
                 bottomEnd = 21.dp
             )
 
+            val leftEnabled = !isEditing || selectedWidget != null
+            val leftInteraction = remember { MutableInteractionSource() }
+            val leftPressed by leftInteraction.collectIsPressedAsState()
+            val leftScale by animateFloatAsState(
+                targetValue = if (leftPressed && leftEnabled) 0.92f else 1f,
+                animationSpec = com.daylight.hub.ui.components.CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                label = "widgetLeftScale"
+            )
+            val rightInteraction = remember { MutableInteractionSource() }
+            val rightPressed by rightInteraction.collectIsPressedAsState()
+            val rightPressScale by animateFloatAsState(
+                targetValue = if (rightPressed) 0.92f else 1f,
+                animationSpec = com.daylight.hub.ui.components.CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                label = "widgetRightScale"
+            )
+
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp)
@@ -402,9 +424,17 @@ fun WidgetsScreen(
                     modifier = Modifier
                         .width(52.dp)
                         .height(42.dp)
+                        .graphicsLayer {
+                            scaleX = leftScale
+                            scaleY = leftScale
+                        }
                         .clip(leftShape)
                         .background(leftBg)
-                        .clickable(enabled = !isEditing || selectedWidget != null) {
+                        .clickable(
+                            enabled = leftEnabled,
+                            interactionSource = leftInteraction,
+                            indication = ripple(bounded = true, color = leftFg.copy(alpha = 0.22f))
+                        ) {
                             if (isEditing) {
                                 val target = selectedWidget
                                 if (target != null) {
@@ -453,12 +483,16 @@ fun WidgetsScreen(
                         .width(52.dp)
                         .height(42.dp)
                         .graphicsLayer {
-                            scaleX = donePopScale.value
-                            scaleY = donePopScale.value
+                            val combined = donePopScale.value * rightPressScale
+                            scaleX = combined
+                            scaleY = combined
                         }
                         .clip(rightShape)
                         .background(editBg)
-                        .clickable {
+                        .clickable(
+                            interactionSource = rightInteraction,
+                            indication = ripple(bounded = true, color = editFg.copy(alpha = 0.22f))
+                        ) {
                             haptics.tick()
                             if (isEditing) {
                                 selectedWidgetId = null
@@ -500,39 +534,57 @@ fun WidgetsScreen(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        if (state.widgets.isEmpty() && !isEditing) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(vertical = 48.dp, horizontal = 24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.Widgets,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.45f),
-                    modifier = Modifier.size(34.dp)
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Text(
-                    text = "No widgets added yet",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.8f)
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Tap + to add widgets, long-press any widget to edit",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.55f),
-                    textAlign = TextAlign.Center
-                )
-            }
-        } else {
-            val density = LocalDensity.current
-            BoxWithConstraints(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+        AnimatedContent(
+            targetState = state.widgets.isEmpty() && !isEditing,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
+            modifier = Modifier.fillMaxWidth().weight(1f),
+            label = "widgetsEmptyOrGrid"
+        ) { isEmpty ->
+            if (isEmpty) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 48.dp, horizontal = 24.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        val emptyHasWall = com.daylight.hub.ui.theme.LocalHasWallpaper.current
+                        val emptyBase = MaterialTheme.colorScheme.onBackground
+                        val emptyTitleColor = emptyBase.copy(alpha = if (emptyHasWall) 0.94f else 0.8f)
+                        val emptyBodyColor = emptyBase.copy(alpha = if (emptyHasWall) 0.82f else 0.55f)
+                        Icon(
+                            imageVector = Icons.Outlined.Widgets,
+                            contentDescription = null,
+                            tint = emptyBase.copy(alpha = if (emptyHasWall) 0.78f else 0.45f),
+                            modifier = Modifier.size(34.dp)
+                        )
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = "No widgets added yet",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                shadow = com.daylight.hub.ui.theme.wallpaperTextShadow(emptyBase)
+                            ),
+                            color = emptyTitleColor
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Tap + to add widgets, long-press any widget to edit",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                shadow = com.daylight.hub.ui.theme.wallpaperTextShadow(emptyBase)
+                            ),
+                            color = emptyBodyColor,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            } else {
+                val density = LocalDensity.current
+                BoxWithConstraints(
+                    modifier = Modifier
+                        .fillMaxSize()
                     .verticalScroll(scrollState)
                     .padding(horizontal = 12.dp)
                     .padding(bottom = 18.dp)
@@ -718,6 +770,7 @@ fun WidgetsScreen(
             }
         }
     }
+}
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -911,6 +964,11 @@ private fun GridWidgetItem(
         animationSpec = tween(durationMillis = if (motion.responsiveMotion) 140 else 90),
         label = "widgetPickupAlpha"
     )
+    val borderWidth by animateDpAsState(
+        targetValue = if (isEditing && isSelected) 2.dp else 1.dp,
+        animationSpec = tween(durationMillis = 150),
+        label = "widgetBorderWidth"
+    )
     val borderColor by animateColorAsState(
         targetValue = when {
             isEditing && isSelected -> MaterialTheme.colorScheme.primary
@@ -952,9 +1010,9 @@ private fun GridWidgetItem(
             .width(animatedWidthDp)
             .height(animatedHeightDp)
             .then(
-                if (isEditing) {
+                if (borderColor.alpha > 0.01f) {
                     Modifier.border(
-                        width = if (isSelected) 2.dp else 1.dp,
+                        width = borderWidth,
                         color = borderColor,
                         shape = RoundedCornerShape(16.dp)
                     )
@@ -963,6 +1021,8 @@ private fun GridWidgetItem(
             .then(
                 if (!isEditing) {
                     Modifier.combinedClickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
                         onClick = {
                             val iconPkg = widget.iconPackage
                             val scId = widget.shortcutId
@@ -1070,26 +1130,38 @@ private fun GridWidgetItem(
                                 .background(badgeBg),
                             contentAlignment = Alignment.Center
                         ) {
-                            if (displayBmp != null) {
-                                Image(
-                                    bitmap = displayBmp,
-                                    contentDescription = widget.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Text(
-                                    text = widget.title.take(1).uppercase(),
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = badgeFg
-                                )
+                            androidx.compose.animation.Crossfade(
+                                targetState = displayBmp,
+                                animationSpec = tween(160),
+                                label = "shortcutWidgetBmp"
+                            ) { bmp ->
+                                if (bmp != null) {
+                                    Image(
+                                        bitmap = bmp,
+                                        contentDescription = widget.title,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                } else {
+                                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = widget.title.take(1).uppercase(),
+                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = badgeFg
+                                        )
+                                    }
+                                }
                             }
                         }
                         Spacer(modifier = Modifier.width(12.dp))
+                        val widgetTitleColor = MaterialTheme.colorScheme.onBackground
                         Text(
                             text = widget.title,
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onBackground,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                shadow = com.daylight.hub.ui.theme.wallpaperTextShadow(widgetTitleColor)
+                            ),
+                            color = widgetTitleColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
@@ -1114,19 +1186,27 @@ private fun GridWidgetItem(
                             .background(badgeBg),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (displayBmp != null) {
-                            Image(
-                                bitmap = displayBmp,
-                                contentDescription = widget.title,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Text(
-                                text = widget.title.take(1).uppercase(),
-                                style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = badgeFg
-                            )
+                        androidx.compose.animation.Crossfade(
+                            targetState = displayBmp,
+                            animationSpec = tween(160),
+                            label = "iconWidgetBmp"
+                        ) { bmp ->
+                            if (bmp != null) {
+                                Image(
+                                    bitmap = bmp,
+                                    contentDescription = widget.title,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = widget.title.take(1).uppercase(),
+                                        style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = badgeFg
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -1159,6 +1239,7 @@ private fun GridWidgetItem(
                                 )
                                 if (hostView is LongPressAppWidgetHostView) {
                                     hostView.blockWidgetTouches = isEditing
+                                    hostView.hapticsEnabled = motion.hapticsEnabled
                                     hostView.onWidgetLongPress = { currentOnLongPress() }
                                 }
                                 addView(hostView)
@@ -1173,6 +1254,7 @@ private fun GridWidgetItem(
                         if (existing != null) {
                             if (existing is LongPressAppWidgetHostView) {
                                 existing.blockWidgetTouches = isEditing
+                                existing.hapticsEnabled = motion.hapticsEnabled
                                 existing.onWidgetLongPress = { currentOnLongPress() }
                             }
                             if (container.tag != newTag) {
@@ -1191,6 +1273,7 @@ private fun GridWidgetItem(
                                 )
                                 if (hostView is LongPressAppWidgetHostView) {
                                     hostView.blockWidgetTouches = isEditing
+                                    hostView.hapticsEnabled = motion.hapticsEnabled
                                     hostView.onWidgetLongPress = { currentOnLongPress() }
                                 }
                                 container.addView(hostView)
@@ -1207,12 +1290,16 @@ private fun GridWidgetItem(
                         .padding(WIDGET_BORDER_INSET),
                     contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "Widget unavailable",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.6f),
-                        textAlign = TextAlign.Center
-                    )
+                    val unavailableHasWall = com.daylight.hub.ui.theme.LocalHasWallpaper.current
+                val unavailableBase = MaterialTheme.colorScheme.onBackground
+                Text(
+                    text = "Widget unavailable",
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        shadow = com.daylight.hub.ui.theme.wallpaperTextShadow(unavailableBase)
+                    ),
+                    color = unavailableBase.copy(alpha = if (unavailableHasWall) 0.84f else 0.6f),
+                    textAlign = TextAlign.Center
+                )
                 }
             }
         } else {
@@ -1221,9 +1308,9 @@ private fun GridWidgetItem(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(WIDGET_BORDER_INSET)
-                    .padding(horizontal = 6.dp),
+                    .padding(horizontal = if (liveSpanX >= 2) 6.dp else 0.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Start
+                horizontalArrangement = if (liveSpanX >= 2) Arrangement.Start else Arrangement.Center
             ) {
                 Box(
                     modifier = Modifier
@@ -1239,24 +1326,38 @@ private fun GridWidgetItem(
                         modifier = Modifier.size(21.dp)
                     )
                 }
-                if (liveSpanX >= 2) {
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column {
-                        val siteCount = state.discoverSites.size
-                        Text(
-                            text = if (siteCount == 1) "1 website" else "$siteCount websites",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "${state.offlineFaviconCount} icons offline",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.72f),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                AnimatedVisibility(
+                    visible = liveSpanX >= 2,
+                    enter = fadeIn(tween(150)) + androidx.compose.animation.expandHorizontally(),
+                    exit = fadeOut(tween(110)) + androidx.compose.animation.shrinkHorizontally()
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column {
+                            val siteCount = state.discoverSites.size
+                            val discoverWidgetBase = MaterialTheme.colorScheme.onBackground
+                            val discoverWidgetHasWall = com.daylight.hub.ui.theme.LocalHasWallpaper.current
+                            val discoverWidgetShadow = com.daylight.hub.ui.theme.wallpaperTextShadow(discoverWidgetBase)
+                            Text(
+                                text = if (siteCount == 1) "1 website" else "$siteCount websites",
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    shadow = discoverWidgetShadow
+                                ),
+                                color = discoverWidgetBase,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${state.offlineFaviconCount} icons offline",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    shadow = discoverWidgetShadow
+                                ),
+                                color = discoverWidgetBase.copy(alpha = if (discoverWidgetHasWall) 0.86f else 0.72f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -1280,9 +1381,6 @@ private fun GridWidgetItem(
                             ) {
                                 haptics.tick()
                                 onSelect()
-                                if (currentIsIconWidget) {
-                                    currentOnCycleIconShape()
-                                }
                             }
                         } else {
                             Modifier.pointerInput(widget.id) {
@@ -1401,8 +1499,8 @@ private fun GridWidgetItem(
         // Compact size badge (e.g. "2×2", "4×2"); hidden on 1×1 so action icons have breathing room
         AnimatedVisibility(
             visible = isEditing && isSelected && !isTinyCell,
-            enter = fadeIn(tween(durationMillis = 130)),
-            exit = fadeOut(tween(durationMillis = 100)),
+            enter = fadeIn(tween(durationMillis = 130)) + scaleIn(initialScale = 0.7f),
+            exit = fadeOut(tween(durationMillis = 100)) + scaleOut(targetScale = 0.7f),
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .zIndex(2f)
@@ -1429,8 +1527,8 @@ private fun GridWidgetItem(
         // Widget removal is now handled by the red Remove button in the Widgets header.
         AnimatedVisibility(
             visible = isEditing && isSelected && !isDraggingMove && !isResizing && hasAppSettings && info != null,
-            enter = fadeIn(tween(durationMillis = 130)),
-            exit = fadeOut(tween(durationMillis = 100)),
+            enter = fadeIn(tween(durationMillis = 130)) + scaleIn(initialScale = 0.7f),
+            exit = fadeOut(tween(durationMillis = 100)) + scaleOut(targetScale = 0.7f),
             modifier = Modifier
                 .align(Alignment.TopEnd)
                 .zIndex(2f)
@@ -1441,7 +1539,8 @@ private fun GridWidgetItem(
                     .size(btnSize)
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                    .clickable {
+                    .clickable(enabled = isSelected) {
+                        if (!isSelected) return@clickable
                         val cfgInfo = info ?: return@clickable
                         haptics.tick()
                         onConfigureSystemWidget(widget.appWidgetId, cfgInfo)
@@ -1461,8 +1560,8 @@ private fun GridWidgetItem(
         AnimatedVisibility(
             visible = isEditing && isSelected && !isDraggingMove &&
                 (resizeConstraints.canResizeHorizontal || resizeConstraints.canResizeVertical),
-            enter = fadeIn(tween(durationMillis = 130)),
-            exit = fadeOut(tween(durationMillis = 100)),
+            enter = fadeIn(tween(durationMillis = 130)) + scaleIn(initialScale = 0.7f),
+            exit = fadeOut(tween(durationMillis = 100)) + scaleOut(targetScale = 0.7f),
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .zIndex(2f)
@@ -1476,6 +1575,7 @@ private fun GridWidgetItem(
                     .onGloballyPositioned { resizeHandleCoords = it }
                     .pointerInput(widget.id, resizeConstraints) {
                         awaitEachGesture {
+                            if (!isSelected) return@awaitEachGesture
                             val down = awaitFirstDown(requireUnconsumed = true)
                             down.consume()
                             val startCoords = resizeHandleCoords
@@ -1492,46 +1592,52 @@ private fun GridWidgetItem(
                             val stepY = currentCellStepYPx
                             var latestDx = 0f
                             var latestDy = 0f
+                            var completed = false
 
                             isResizing = true
                             resizeDx = 0f
                             resizeDy = 0f
                             haptics.tick()
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    change.consume()
+                                    if (!change.pressed) break
 
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                change.consume()
-                                if (!change.pressed) break
-
-                                val currentCoords = resizeHandleCoords
-                                val currRoot = if (startRoot != null && currentCoords != null && currentCoords.isAttached) {
-                                    currentCoords.localToRoot(change.position)
-                                } else null
-                                if (currRoot != null && startRoot != null) {
-                                    latestDx = if (resizeConstraints.canResizeHorizontal) currRoot.x - startRoot.x else 0f
-                                    latestDy = if (resizeConstraints.canResizeVertical) currRoot.y - startRoot.y else 0f
-                                    resizeDx = latestDx
-                                    resizeDy = latestDy
+                                    val currentCoords = resizeHandleCoords
+                                    val currRoot = if (startRoot != null && currentCoords != null && currentCoords.isAttached) {
+                                        currentCoords.localToRoot(change.position)
+                                    } else null
+                                    if (currRoot != null && startRoot != null) {
+                                        latestDx = if (resizeConstraints.canResizeHorizontal) currRoot.x - startRoot.x else 0f
+                                        latestDy = if (resizeConstraints.canResizeVertical) currRoot.y - startRoot.y else 0f
+                                        resizeDx = latestDx
+                                        resizeDy = latestDy
+                                    }
                                 }
-                            }
-
-                            val nextW = if (resizeConstraints.canResizeHorizontal && stepX > 1f) {
-                                (originSpanX + (latestDx / stepX).roundToInt()).coerceIn(minW, maxW)
-                            } else originSpanX
-                            val nextH = if (resizeConstraints.canResizeVertical && stepY > 1f) {
-                                (originSpanY + (latestDy / stepY).roundToInt()).coerceIn(minH, maxH)
-                            } else originSpanY
-
-                            isResizing = false
-                            resizeDx = 0f
-                            resizeDy = 0f
-                            if (nextW != originSpanX || nextH != originSpanY) {
-                                currentOnCommitTarget(
-                                    WidgetGridTarget(widget.id, originCellX, originCellY, nextW, nextH)
-                                )
-                            } else {
-                                currentOnLiveTargetChanged(null)
+                                completed = true
+                            } finally {
+                                isResizing = false
+                                resizeDx = 0f
+                                resizeDy = 0f
+                                if (completed) {
+                                    val nextW = if (resizeConstraints.canResizeHorizontal && stepX > 1f) {
+                                        (originSpanX + (latestDx / stepX).roundToInt()).coerceIn(minW, maxW)
+                                    } else originSpanX
+                                    val nextH = if (resizeConstraints.canResizeVertical && stepY > 1f) {
+                                        (originSpanY + (latestDy / stepY).roundToInt()).coerceIn(minH, maxH)
+                                    } else originSpanY
+                                    if (nextW != originSpanX || nextH != originSpanY) {
+                                        currentOnCommitTarget(
+                                            WidgetGridTarget(widget.id, originCellX, originCellY, nextW, nextH)
+                                        )
+                                    } else {
+                                        currentOnLiveTargetChanged(null)
+                                    }
+                                } else {
+                                    currentOnLiveTargetChanged(null)
+                                }
                             }
                         }
                     },

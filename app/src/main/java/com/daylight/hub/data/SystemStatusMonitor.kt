@@ -67,7 +67,7 @@ class SystemStatusMonitor(
         }
 
         override fun onTorchModeUnavailable(cameraId: String) {
-            if (cameraId == torchCameraId) {
+            if (torchCameraId == null || cameraId == torchCameraId) {
                 DeviceHelper.setTorchStateFromCallback(false)
                 scheduleRefresh()
             }

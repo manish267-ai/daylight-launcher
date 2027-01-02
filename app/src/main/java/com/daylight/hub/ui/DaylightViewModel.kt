@@ -407,12 +407,7 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
         repository.savePalette(palette)
         val shouldRefresh = _state.value.matchIconPackToTheme &&
             (!_state.value.selectedIconPackPackage.isNullOrBlank() || _state.value.customAppIcons.isNotEmpty())
-        _state.update {
-            it.copy(
-                themePalette = palette,
-                priorityIconMap = if (shouldRefresh) emptyMap() else it.priorityIconMap
-            )
-        }
+        _state.update { it.copy(themePalette = palette) }
         if (shouldRefresh) refreshInstalledApps(forceClearCache = false)
     }
 
@@ -420,24 +415,14 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
         repository.saveThemeMode(mode)
         val shouldRefresh = _state.value.matchIconPackToTheme &&
             (!_state.value.selectedIconPackPackage.isNullOrBlank() || _state.value.customAppIcons.isNotEmpty())
-        _state.update {
-            it.copy(
-                themeMode = mode,
-                priorityIconMap = if (shouldRefresh) emptyMap() else it.priorityIconMap
-            )
-        }
+        _state.update { it.copy(themeMode = mode) }
         if (shouldRefresh) refreshInstalledApps(forceClearCache = false)
     }
 
     fun setMatchIconPackToTheme(enabled: Boolean) {
         repository.saveMatchIconPackToTheme(enabled)
         val hasPackIcons = !_state.value.selectedIconPackPackage.isNullOrBlank() || _state.value.customAppIcons.isNotEmpty()
-        _state.update {
-            it.copy(
-                matchIconPackToTheme = enabled,
-                priorityIconMap = if (hasPackIcons) emptyMap() else it.priorityIconMap
-            )
-        }
+        _state.update { it.copy(matchIconPackToTheme = enabled) }
         if (hasPackIcons) refreshInstalledApps(forceClearCache = false)
     }
 
@@ -449,7 +434,6 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
             if (s.matchIconPackToTheme && s.themeMode == ThemeMode.SYSTEM &&
                 (!s.selectedIconPackPackage.isNullOrBlank() || s.customAppIcons.isNotEmpty())
             ) {
-                _state.update { it.copy(priorityIconMap = emptyMap()) }
                 refreshInstalledApps(forceClearCache = false)
             }
         }
@@ -458,6 +442,11 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
     fun setWallpaperMode(mode: WallpaperMode) {
         repository.saveWallpaperMode(mode)
         _state.update { it.copy(wallpaperMode = mode) }
+    }
+
+    fun setWallpaperEffect(effect: com.daylight.hub.data.WallpaperEffect) {
+        repository.saveWallpaperEffect(effect)
+        _state.update { it.copy(wallpaperEffect = effect) }
     }
 
     fun setWallpaperScrim(alpha: Float) {
@@ -504,22 +493,33 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
             "$packPackage|$drawableName"
         } else null
 
+        refreshAppsJob?.cancel()
         viewModelScope.launch(Dispatchers.IO) {
-            val currentSnapshot = _state.value
-            val updatedMap = currentSnapshot.customAppIcons.toMutableMap()
-            if (customSpec == null) updatedMap.remove(appPackage) else updatedMap[appPackage] = customSpec
-            repository.saveCustomAppIcons(updatedMap)
+            var latestCustomMap: Map<String, String> = emptyMap()
+            var selectedPack: String? = null
+            var targetCmp: String? = null
+            var tintSnapshot: IconTintColors? = null
+            _state.update { current ->
+                val updatedMap = current.customAppIcons.toMutableMap()
+                if (customSpec == null) updatedMap.remove(appPackage) else updatedMap[appPackage] = customSpec
+                latestCustomMap = updatedMap
+                selectedPack = current.selectedIconPackPackage
+                targetCmp = current.installedApps.find { it.packageName == appPackage }?.componentName
+                tintSnapshot = activeIconTint(current)
+                current.copy(customAppIcons = updatedMap, iconPickerTargetApp = null)
+            }
+            repository.saveCustomAppIcons(latestCustomMap)
 
-            val targetCmp = currentSnapshot.installedApps.find { it.packageName == appPackage }?.componentName
             val newBmp = DeviceHelper.applySingleCustomIcon(
                 context = getApplication(),
                 appPackage = appPackage,
                 customSpec = customSpec,
-                iconPackPackage = currentSnapshot.selectedIconPackPackage,
+                iconPackPackage = selectedPack,
                 componentName = targetCmp,
-                iconTint = activeIconTint(currentSnapshot)
+                iconTint = tintSnapshot
             )
             _state.update { current ->
+                if (current.customAppIcons[appPackage] != customSpec) return@update current
                 val updatedApps = current.installedApps.map { app ->
                     if (app.packageName == appPackage) app.copy(iconBitmap = newBmp) else app
                 }
@@ -529,10 +529,8 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
                     current.priorityIconMap - appPackage
                 }
                 current.copy(
-                    customAppIcons = updatedMap,
                     installedApps = updatedApps,
-                    priorityIconMap = updatedPriority,
-                    iconPickerTargetApp = null
+                    priorityIconMap = updatedPriority
                 )
             }
         }
@@ -1033,7 +1031,9 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
             )
         }
 
+        var previousUrl: String? = null
         _state.update { current ->
+            previousUrl = if (existingId != null) current.discoverSites.find { it.id == existingId }?.url else null
             val updatedList = if (existingId != null) {
                 current.discoverSites.map { site ->
                     if (site.id == existingId) site.copy(title = cleanTitle, url = normalizedUrl) else site
@@ -1051,7 +1051,7 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
             )
         }
 
-        if (existingId == null && _state.value.autoSyncFavicons) {
+        if ((existingId == null || previousUrl != normalizedUrl) && _state.value.autoSyncFavicons) {
             syncSingleFavicon(normalizedUrl, forceRefresh = false)
         }
     }
@@ -1149,46 +1149,64 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun syncMissingFavicons() {
-        if (_state.value.isSyncingFavicons) return
-        val sites = _state.value.discoverSites
-        viewModelScope.launch(Dispatchers.IO) {
-            val ctx = getApplication<Application>()
-            if (!DeviceHelper.hasInternetConnection(ctx)) return@launch
-            val missing = sites.filter { site ->
-                val host = site.host ?: return@filter false
-                !_state.value.faviconMap.containsKey(host) || !FaviconManager.hasOfflineIcon(ctx, site.url)
+        var claimed = false
+        _state.update { current ->
+            if (current.isSyncingFavicons) current
+            else {
+                claimed = true
+                current.copy(isSyncingFavicons = true)
             }
-            if (missing.isEmpty()) return@launch
-            _state.update { it.copy(isSyncingFavicons = true) }
-            val synced = FaviconManager.syncAllFavicons(ctx, missing, forceRefresh = false)
-            val count = FaviconManager.countSavedIcons(ctx, _state.value.discoverSites)
-            _state.update { current ->
-                current.copy(
-                    faviconMap = if (synced.isNotEmpty()) current.faviconMap + synced else current.faviconMap,
-                    offlineFaviconCount = count,
-                    isSyncingFavicons = false
-                )
+        }
+        if (!claimed) return
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val ctx = getApplication<Application>()
+                if (!DeviceHelper.hasInternetConnection(ctx)) return@launch
+                val sites = _state.value.discoverSites
+                val missing = sites.filter { site ->
+                    val host = site.host ?: return@filter false
+                    !_state.value.faviconMap.containsKey(host) || !FaviconManager.hasOfflineIcon(ctx, site.url)
+                }
+                if (missing.isEmpty()) return@launch
+                val synced = FaviconManager.syncAllFavicons(ctx, missing, forceRefresh = false)
+                val count = FaviconManager.countSavedIcons(ctx, _state.value.discoverSites)
+                _state.update { current ->
+                    current.copy(
+                        faviconMap = if (synced.isNotEmpty()) current.faviconMap + synced else current.faviconMap,
+                        offlineFaviconCount = count
+                    )
+                }
+            } finally {
+                _state.update { it.copy(isSyncingFavicons = false) }
             }
         }
     }
 
     fun syncAllDiscoverIconsNow(forceRefresh: Boolean = true) {
-        if (_state.value.isSyncingFavicons) return
         val ctx = getApplication<Application>()
-        if (!DeviceHelper.hasInternetConnection(ctx)) {
-            return
+        if (!DeviceHelper.hasInternetConnection(ctx)) return
+        var claimed = false
+        _state.update { current ->
+            if (current.isSyncingFavicons) current
+            else {
+                claimed = true
+                current.copy(isSyncingFavicons = true)
+            }
         }
+        if (!claimed) return
         viewModelScope.launch(Dispatchers.IO) {
-            _state.update { it.copy(isSyncingFavicons = true) }
-            val sites = _state.value.discoverSites
-            val synced = FaviconManager.syncAllFavicons(ctx, sites, forceRefresh = forceRefresh)
-            val count = FaviconManager.countSavedIcons(ctx, sites)
-            _state.update { current ->
-                current.copy(
-                    faviconMap = if (synced.isNotEmpty()) current.faviconMap + synced else current.faviconMap,
-                    offlineFaviconCount = count,
-                    isSyncingFavicons = false
-                )
+            try {
+                val sites = _state.value.discoverSites
+                val synced = FaviconManager.syncAllFavicons(ctx, sites, forceRefresh = forceRefresh)
+                val count = FaviconManager.countSavedIcons(ctx, _state.value.discoverSites)
+                _state.update { current ->
+                    current.copy(
+                        faviconMap = if (synced.isNotEmpty()) current.faviconMap + synced else current.faviconMap,
+                        offlineFaviconCount = count
+                    )
+                }
+            } finally {
+                _state.update { it.copy(isSyncingFavicons = false) }
             }
         }
     }
@@ -1256,6 +1274,7 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
                 widgetGridColumns = 4,
                 widgetGridRows = 6,
                 isEditingWidgets = false,
+                isEditingShortcuts = false,
                 shortcutColumns = 4,
                 shortcutRows = 1,
                 shortcutLayoutStyle = ShortcutLayoutStyle.CIRCLE,
@@ -1276,7 +1295,14 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
         val ctx = getApplication<Application>()
         val snapshot = _state.value
         if (snapshot.isBackupBusy) return
-        _state.update { it.copy(isBackupBusy = true, backupStatusMessage = null) }
+        _state.update {
+            it.copy(
+                isBackupBusy = true,
+                backupActiveOp = com.daylight.hub.data.BackupOp.BACKUP,
+                backupStatusMessage = null,
+                backupStatusIsError = false
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val result = runCatching {
                 val stream = ctx.contentResolver.openOutputStream(uri)
@@ -1288,7 +1314,14 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
             } else {
                 "Could not save backup file."
             }
-            _state.update { it.copy(isBackupBusy = false, backupStatusMessage = msg) }
+            _state.update {
+                it.copy(
+                    isBackupBusy = false,
+                    backupActiveOp = com.daylight.hub.data.BackupOp.NONE,
+                    backupStatusMessage = msg,
+                    backupStatusIsError = result.isFailure
+                )
+            }
         }
     }
 
@@ -1300,7 +1333,14 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
         val ctx = getApplication<Application>()
         val currentSnapshot = _state.value
         if (currentSnapshot.isBackupBusy) return
-        _state.update { it.copy(isBackupBusy = true, backupStatusMessage = null) }
+        _state.update {
+            it.copy(
+                isBackupBusy = true,
+                backupActiveOp = com.daylight.hub.data.BackupOp.RESTORE,
+                backupStatusMessage = null,
+                backupStatusIsError = false
+            )
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val result = runCatching {
                 val stream = ctx.contentResolver.openInputStream(uri)
@@ -1354,7 +1394,9 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
                         faviconMap = preloadedFavicons,
                         offlineFaviconCount = offlineCount,
                         isBackupBusy = false,
-                        backupStatusMessage = msg
+                        backupActiveOp = com.daylight.hub.data.BackupOp.NONE,
+                        backupStatusMessage = msg,
+                        backupStatusIsError = false
                     )
                 }
                 if (reloaded.wallpaperMode == WallpaperMode.CUSTOM && _state.value.customWallpaperBitmap == null) {
@@ -1366,7 +1408,9 @@ class DaylightViewModel(application: Application) : AndroidViewModel(application
                 _state.update {
                     it.copy(
                         isBackupBusy = false,
-                        backupStatusMessage = "Could not read that file. Please choose a valid Daylight backup."
+                        backupActiveOp = com.daylight.hub.data.BackupOp.NONE,
+                        backupStatusMessage = "Could not read that file. Please choose a valid Daylight backup.",
+                        backupStatusIsError = true
                     )
                 }
             }

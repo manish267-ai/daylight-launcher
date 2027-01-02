@@ -1,16 +1,23 @@
 package com.daylight.hub.ui.sheets
 
 import android.os.Build
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -43,17 +50,22 @@ import androidx.compose.material.icons.automirrored.rounded.Label
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
+import androidx.compose.material.icons.rounded.BlurOn
+import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.Category
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Contrast
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Refresh
@@ -87,6 +99,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -100,14 +113,18 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import androidx.compose.material3.ripple
 import com.daylight.hub.data.AppIconShape
+import com.daylight.hub.data.BackupOp
 import com.daylight.hub.data.DaylightState
 import com.daylight.hub.data.GreetingStyle
 import com.daylight.hub.data.IconPackInfo
@@ -118,7 +135,9 @@ import com.daylight.hub.data.SettingsCategory
 import com.daylight.hub.data.ShortcutLayoutStyle
 import com.daylight.hub.data.ThemeMode
 import com.daylight.hub.data.ThemePalette
+import com.daylight.hub.data.WallpaperEffect
 import com.daylight.hub.data.WallpaperMode
+import com.daylight.hub.ui.components.ClearDialogBlur
 import com.daylight.hub.ui.components.CrispMotion
 import com.daylight.hub.ui.components.DaylightSheetOverlay
 import com.daylight.hub.ui.components.FullAppIcon
@@ -127,12 +146,14 @@ import com.daylight.hub.ui.components.daylightTextFieldColors
 import com.daylight.hub.ui.components.rememberExpressiveHaptics
 import com.daylight.hub.ui.components.shapeForAppIcon
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 private enum class ActivePicker {
     COLOR_PALETTE,
     THEME_MODE,
     WALLPAPER_MODE,
+    WALLPAPER_EFFECT,
     GREETING_STYLE,
     SHORTCUT_LAYOUT,
     SHORTCUT_COLS,
@@ -152,6 +173,7 @@ private fun m3GroupItemShape(index: Int, count: Int): Shape = when {
 
 private fun paletteDisplayLabel(palette: ThemePalette): String = when (palette) {
     ThemePalette.DYNAMIC -> "Dynamic"
+    ThemePalette.MONO -> "Mono"
     ThemePalette.WARM_CREAM -> "Cream"
     ThemePalette.SAGE -> "Sage"
     ThemePalette.ROSE -> "Rose"
@@ -201,14 +223,18 @@ private fun M3PaletteSwatchCircle(palette: ThemePalette, sizeDp: Int) {
             .size(sizeDp.dp)
             .clip(CircleShape)
             .then(
-                if (palette == ThemePalette.DYNAMIC) {
-                    Modifier.background(
+                when (palette) {
+                    ThemePalette.DYNAMIC -> Modifier.background(
                         Brush.linearGradient(
                             listOf(Color(0xFF7B61FF), Color(0xFFE996A8), Color(0xFFF2CF7B))
                         )
                     )
-                } else {
-                    Modifier.background(Color(palette.swatchHex))
+                    ThemePalette.MONO -> Modifier.background(
+                        Brush.linearGradient(
+                            listOf(Color(0xFF1A1A1A), Color(0xFF8C8C8C), Color(0xFFF5F5F5))
+                        )
+                    )
+                    else -> Modifier.background(Color(palette.swatchHex))
                 }
             )
             .border(
@@ -270,6 +296,7 @@ private fun M3ListTile(
     contentColor: Color = MaterialTheme.colorScheme.onSurface,
     subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     enabled: Boolean = true,
+    titleMaxLines: Int = 1,
     trailing: (@Composable () -> Unit)? = null,
     onClick: (() -> Unit)? = null
 ) {
@@ -282,6 +309,12 @@ private fun M3ListTile(
         label = "m3TileScale"
     )
 
+    val alpha by animateFloatAsState(
+        targetValue = if (enabled) 1f else 0.5f,
+        animationSpec = tween(140),
+        label = "m3TileAlpha"
+    )
+
     Surface(
         shape = shape,
         color = containerColor.copy(alpha = 1f),
@@ -292,6 +325,7 @@ private fun M3ListTile(
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
+                this.alpha = alpha
             }
             .clip(shape)
             .then(
@@ -321,7 +355,7 @@ private fun M3ListTile(
                         fontWeight = FontWeight.Medium
                     ),
                     color = contentColor,
-                    maxLines = 1,
+                    maxLines = titleMaxLines,
                     overflow = TextOverflow.Ellipsis
                 )
                 if (!subtitle.isNullOrBlank()) {
@@ -465,31 +499,48 @@ private fun M3SwitchTile(
 
 @Composable
 private fun M3RadioIndicator(selected: Boolean) {
-    if (selected) {
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.primary),
-            contentAlignment = Alignment.Center
-        ) {
+    val motion = LocalMotionConfig.current
+    val bgColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+        animationSpec = tween(160),
+        label = "radioBg"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
+        animationSpec = tween(160),
+        label = "radioBorder"
+    )
+    val checkScale by animateFloatAsState(
+        targetValue = if (selected) 1f else 0f,
+        animationSpec = if (motion.responsiveMotion) {
+            spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMediumLow)
+        } else {
+            tween(120)
+        },
+        label = "radioCheckScale"
+    )
+    Box(
+        modifier = Modifier
+            .size(22.dp)
+            .clip(CircleShape)
+            .background(bgColor)
+            .border(width = 1.5.dp, color = borderColor, shape = CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        if (checkScale > 0.01f) {
             Icon(
                 imageVector = Icons.Rounded.Check,
                 contentDescription = "Selected",
                 tint = MaterialTheme.colorScheme.onPrimary,
-                modifier = Modifier.size(14.dp)
+                modifier = Modifier
+                    .size(14.dp)
+                    .graphicsLayer {
+                        scaleX = checkScale
+                        scaleY = checkScale
+                        alpha = checkScale.coerceIn(0f, 1f)
+                    }
             )
         }
-    } else {
-        Box(
-            modifier = Modifier
-                .size(22.dp)
-                .border(
-                    width = 1.5.dp,
-                    color = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f),
-                    shape = CircleShape
-                )
-        )
     }
 }
 
@@ -507,6 +558,20 @@ private fun <T> M3OptionPickerDialog(
     val motion = LocalMotionConfig.current
     val haptics = rememberExpressiveHaptics()
     val enterProgress = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var isDismissing by remember { mutableStateOf(false) }
+
+    fun animateDismiss(after: () -> Unit = onDismiss) {
+        if (isDismissing) return
+        isDismissing = true
+        scope.launch {
+            enterProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = if (motion.responsiveMotion) 110 else 60)
+            )
+            after()
+        }
+    }
 
     LaunchedEffect(Unit) {
         enterProgress.animateTo(
@@ -520,16 +585,17 @@ private fun <T> M3OptionPickerDialog(
     }
 
     Dialog(
-        onDismissRequest = onDismiss,
+        onDismissRequest = { animateDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        ClearDialogBlur()
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = onDismiss
+                    onClick = { animateDismiss() }
                 ),
             contentAlignment = Alignment.Center
         ) {
@@ -540,7 +606,7 @@ private fun <T> M3OptionPickerDialog(
                 tonalElevation = 0.dp,
                 shadowElevation = 10.dp,
                 modifier = Modifier
-                    .padding(horizontal = 24.dp)
+                    .padding(horizontal = 24.dp, vertical = 32.dp)
                     .widthIn(max = 330.dp)
                     .fillMaxWidth()
                     .graphicsLayer {
@@ -570,7 +636,12 @@ private fun <T> M3OptionPickerDialog(
                         modifier = Modifier.padding(start = 6.dp, bottom = 14.dp)
                     )
 
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
                         options.forEachIndexed { idx, option ->
                             val isSelected = option == selectedOption
                             val itemInteraction = remember { MutableInteractionSource() }
@@ -581,16 +652,24 @@ private fun <T> M3OptionPickerDialog(
                                 label = "pickerItemScale_$idx"
                             )
                             val itemShape = m3GroupItemShape(idx, options.size)
-                            val itemBg = if (isSelected) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainer
-                            }
-                            val itemFg = if (isSelected) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            }
+                            val itemBg by animateColorAsState(
+                                targetValue = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                animationSpec = tween(160),
+                                label = "pickerItemBg_$idx"
+                            )
+                            val itemFg by animateColorAsState(
+                                targetValue = if (isSelected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                animationSpec = tween(160),
+                                label = "pickerItemFg_$idx"
+                            )
                             Surface(
                                 shape = itemShape,
                                 color = itemBg,
@@ -609,7 +688,7 @@ private fun <T> M3OptionPickerDialog(
                                     ) {
                                         if (!isSelected) haptics.confirm() else haptics.tick()
                                         onSelect(option)
-                                        onDismiss()
+                                        animateDismiss()
                                     }
                             ) {
                                 Row(
@@ -652,8 +731,256 @@ private fun <T> M3OptionPickerDialog(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.End
                     ) {
-                        TextButton(onClick = onDismiss) {
+                        TextButton(onClick = { animateDismiss() }) {
                             Text("Cancel", color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WallpaperEffectDialog(
+    selectedEffect: WallpaperEffect,
+    amount: Float,
+    onSelectEffect: (WallpaperEffect) -> Unit,
+    onAmountChange: (Float) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val motion = LocalMotionConfig.current
+    val haptics = rememberExpressiveHaptics()
+    val enterProgress = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    var isDismissing by remember { mutableStateOf(false) }
+
+    fun animateDismiss(after: () -> Unit = onDismiss) {
+        if (isDismissing) return
+        isDismissing = true
+        scope.launch {
+            enterProgress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(durationMillis = if (motion.responsiveMotion) 110 else 60)
+            )
+            after()
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        enterProgress.animateTo(
+            targetValue = 1f,
+            animationSpec = if (motion.responsiveMotion) {
+                spring(dampingRatio = Spring.DampingRatioLowBouncy, stiffness = Spring.StiffnessMedium)
+            } else {
+                tween(durationMillis = 120)
+            }
+        )
+    }
+
+    // Exact order: Auto, Light, Dark, Blur, then Slider at bottom
+    val effects = remember {
+        listOf(
+            WallpaperEffect.AUTO,
+            WallpaperEffect.LIGHT,
+            WallpaperEffect.DARK,
+            WallpaperEffect.BLUR
+        )
+    }
+    val pct = ((amount * 100f) + 0.5f).toInt().coerceIn(0, 100)
+    val sliderLabel = when (selectedEffect) {
+        WallpaperEffect.AUTO -> "Auto overlay"
+        WallpaperEffect.LIGHT -> "Light overlay"
+        WallpaperEffect.DARK -> "Dark overlay"
+        WallpaperEffect.BLUR -> "Blur amount"
+    }
+
+    Dialog(
+        onDismissRequest = { animateDismiss() },
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        // Lighten default dialog dim so the user can clearly see live wallpaper changes behind it
+        ClearDialogBlur(dimAmount = 0.18f)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = { animateDismiss() }
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                contentColor = MaterialTheme.colorScheme.onSurface,
+                tonalElevation = 0.dp,
+                shadowElevation = 10.dp,
+                modifier = Modifier
+                    .padding(horizontal = 24.dp, vertical = 32.dp)
+                    .widthIn(max = 330.dp)
+                    .fillMaxWidth()
+                    .graphicsLayer {
+                        val p = enterProgress.value.coerceIn(0f, 1.08f)
+                        scaleX = 0.90f + 0.10f * p
+                        scaleY = 0.90f + 0.10f * p
+                        alpha = enterProgress.value.coerceIn(0f, 1f)
+                    }
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 18.dp)
+                ) {
+                    Text(
+                        text = "Wallpaper effect",
+                        style = MaterialTheme.typography.headlineSmall.copy(
+                            fontSize = 21.sp,
+                            fontWeight = FontWeight.Medium
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(start = 6.dp, bottom = 14.dp)
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        effects.forEachIndexed { idx, effect ->
+                            val isSelected = effect == selectedEffect
+                            val itemInteraction = remember { MutableInteractionSource() }
+                            val itemPressed by itemInteraction.collectIsPressedAsState()
+                            val itemScale by animateFloatAsState(
+                                targetValue = if (itemPressed) 0.96f else 1f,
+                                animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                label = "wpEffectScale_${effect.name}"
+                            )
+                            val itemShape = m3GroupItemShape(idx, effects.size)
+                            val itemBg by animateColorAsState(
+                                targetValue = if (isSelected) {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                                animationSpec = tween(160),
+                                label = "wpEffectBg_${effect.name}"
+                            )
+                            val itemFg by animateColorAsState(
+                                targetValue = if (isSelected) {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                animationSpec = tween(160),
+                                label = "wpEffectFg_${effect.name}"
+                            )
+                            val effectIcon = when (effect) {
+                                WallpaperEffect.AUTO -> Icons.Rounded.BrightnessAuto
+                                WallpaperEffect.LIGHT -> Icons.Rounded.LightMode
+                                WallpaperEffect.DARK -> Icons.Rounded.DarkMode
+                                WallpaperEffect.BLUR -> Icons.Rounded.BlurOn
+                            }
+                            Surface(
+                                shape = itemShape,
+                                color = itemBg,
+                                contentColor = itemFg,
+                                tonalElevation = 0.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .graphicsLayer {
+                                        scaleX = itemScale
+                                        scaleY = itemScale
+                                    }
+                                    .clip(itemShape)
+                                    .clickable(
+                                        interactionSource = itemInteraction,
+                                        indication = ripple(bounded = true)
+                                    ) {
+                                        if (!isSelected) haptics.confirm() else haptics.tick()
+                                        onSelectEffect(effect)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = effectIcon,
+                                        contentDescription = null,
+                                        tint = itemFg,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Text(
+                                        text = effect.displayName,
+                                        style = MaterialTheme.typography.bodyLarge.copy(
+                                            fontSize = 15.5.sp,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                        ),
+                                        color = itemFg,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    M3RadioIndicator(selected = isSelected)
+                                }
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    // Adaptive amount slider at bottom
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        tonalElevation = 0.dp,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AnimatedContent(
+                                    targetState = sliderLabel,
+                                    transitionSpec = { fadeIn(tween(130)) togetherWith fadeOut(tween(90)) },
+                                    label = "wpEffectSliderLabel"
+                                ) { label ->
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
+                                    Text(
+                                        text = "$pct%",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            Slider(
+                                value = amount,
+                                onValueChange = onAmountChange,
+                                valueRange = 0f..1f
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.End
+                    ) {
+                        TextButton(onClick = { animateDismiss() }) {
+                            Text("Done", color = MaterialTheme.colorScheme.primary)
                         }
                     }
                 }
@@ -674,6 +1001,7 @@ fun SettingsCategorySheet(
     onWallpaperModeChange: (WallpaperMode) -> Unit,
     onPickGalleryWallpaper: () -> Unit,
     onOpenSystemWallpaperPicker: () -> Unit,
+    onWallpaperEffectChange: (WallpaperEffect) -> Unit,
     onWallpaperScrimChange: (Float) -> Unit,
     onOpenIconPackPicker: () -> Unit,
     onIconShapeChange: (AppIconShape) -> Unit,
@@ -743,13 +1071,18 @@ fun SettingsCategorySheet(
                     val themeCardCount = if (hasThirdPartyPack) 4 else 3
 
                     M3SectionTitle("Theme")
+                    val iconPackBottomRadius by animateDpAsState(
+                        targetValue = if (hasThirdPartyPack) 6.dp else 24.dp,
+                        animationSpec = tween(180),
+                        label = "iconPackBottomRadius"
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         M3PickerTile(
                             icon = Icons.Rounded.Palette,
                             iconBg = MaterialTheme.colorScheme.primaryContainer,
                             iconFg = MaterialTheme.colorScheme.onPrimaryContainer,
                             title = "Color palette",
-                            selectedValue = paletteDisplayLabel(state.themePalette),
+                            selectedValue = state.themePalette.displayName,
                             shape = m3GroupItemShape(0, themeCardCount),
                             previewBadge = {
                                 M3PaletteSwatchCircle(palette = state.themePalette, sizeDp = 22)
@@ -771,7 +1104,12 @@ fun SettingsCategorySheet(
                             iconFg = MaterialTheme.colorScheme.onPrimaryContainer,
                             title = "3rd-party icon pack",
                             subtitle = "$activePackName • ${state.availableIconPacks.size} found",
-                            shape = m3GroupItemShape(2, themeCardCount),
+                            shape = RoundedCornerShape(
+                                topStart = 6.dp,
+                                topEnd = 6.dp,
+                                bottomStart = iconPackBottomRadius,
+                                bottomEnd = iconPackBottomRadius
+                            ),
                             onClick = {
                                 haptics.tick()
                                 onOpenIconPackPicker()
@@ -797,6 +1135,11 @@ fun SettingsCategorySheet(
                     Spacer(modifier = Modifier.height(20.dp))
                     M3SectionTitle("Wallpaper")
                     val showOverlayCard = state.wallpaperMode != WallpaperMode.SOLID
+                    val wallpaperBottomRadius by animateDpAsState(
+                        targetValue = if (showOverlayCard) 6.dp else 24.dp,
+                        animationSpec = tween(180),
+                        label = "wallpaperBottomRadius"
+                    )
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         M3PickerTile(
                             icon = Icons.Rounded.Wallpaper,
@@ -804,7 +1147,12 @@ fun SettingsCategorySheet(
                             iconFg = MaterialTheme.colorScheme.onTertiaryContainer,
                             title = "Wallpaper source",
                             selectedValue = state.wallpaperMode.displayName,
-                            shape = m3GroupItemShape(0, if (showOverlayCard) 2 else 1),
+                            shape = RoundedCornerShape(
+                                topStart = 24.dp,
+                                topEnd = 24.dp,
+                                bottomStart = wallpaperBottomRadius,
+                                bottomEnd = wallpaperBottomRadius
+                            ),
                             onClick = { activePicker = ActivePicker.WALLPAPER_MODE }
                         )
                         AnimatedVisibility(
@@ -812,39 +1160,21 @@ fun SettingsCategorySheet(
                             enter = fadeIn(tween(180)) + expandVertically(spring(dampingRatio = 0.85f, stiffness = 520f)),
                             exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
                         ) {
-                            Surface(
+                            val pct = ((state.wallpaperScrimAlpha * 100f) + 0.5f).toInt().coerceIn(0, 100)
+                            M3PickerTile(
+                                icon = when (state.wallpaperEffect) {
+                                    WallpaperEffect.AUTO -> Icons.Rounded.BrightnessAuto
+                                    WallpaperEffect.LIGHT -> Icons.Rounded.LightMode
+                                    WallpaperEffect.DARK -> Icons.Rounded.DarkMode
+                                    WallpaperEffect.BLUR -> Icons.Rounded.BlurOn
+                                },
+                                iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                                iconFg = MaterialTheme.colorScheme.onSecondaryContainer,
+                                title = "Wallpaper effect",
+                                selectedValue = "${state.wallpaperEffect.displayName} • $pct%",
                                 shape = m3GroupItemShape(1, 2),
-                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                tonalElevation = 0.dp,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Column(modifier = Modifier.padding(horizontal = 18.dp, vertical = 14.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            "Overlay Transparency",
-                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.primaryContainer) {
-                                            Text(
-                                                "${((state.wallpaperScrimAlpha * 100f) + 0.5f).toInt().coerceIn(0, 100)}%",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                                            )
-                                        }
-                                    }
-                                    Slider(
-                                        value = state.wallpaperScrimAlpha,
-                                        onValueChange = onWallpaperScrimChange,
-                                        valueRange = 0f..1f
-                                    )
-                                }
-                            }
+                                onClick = { activePicker = ActivePicker.WALLPAPER_EFFECT }
+                            )
                         }
                     }
                 }
@@ -930,22 +1260,27 @@ fun SettingsCategorySheet(
                                         ShortcutLayoutStyle.MINIMAL -> RoundedCornerShape(16.dp)
                                     }
                                     Box(
-                                        modifier = Modifier
-                                            .size(previewSize)
-                                            .then(
-                                                if (state.shortcutLayoutStyle == ShortcutLayoutStyle.MINIMAL) Modifier
-                                                else Modifier
-                                                    .clip(previewShape)
-                                                    .background(extraColors.toggleInactiveBg)
-                                            ),
+                                        modifier = Modifier.size(72.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AutoAwesome,
-                                            contentDescription = null,
-                                            tint = extraColors.toggleInactiveIcon,
-                                            modifier = Modifier.size((state.homeIconSizeDp * 0.42f).coerceIn(18f, 30f).dp)
-                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .size(previewSize)
+                                                .then(
+                                                    if (state.shortcutLayoutStyle == ShortcutLayoutStyle.MINIMAL) Modifier
+                                                    else Modifier
+                                                        .clip(previewShape)
+                                                        .background(extraColors.toggleInactiveBg)
+                                                ),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.AutoAwesome,
+                                                contentDescription = null,
+                                                tint = extraColors.toggleInactiveIcon,
+                                                modifier = Modifier.size((state.homeIconSizeDp * 0.42f).coerceIn(18f, 30f).dp)
+                                            )
+                                        }
                                     }
                                 }
                                 Slider(
@@ -1011,34 +1346,40 @@ fun SettingsCategorySheet(
                             shape = m3GroupItemShape(0, layoutItemsCount),
                             onCheckedChange = onDiscoverMatchHomeLayoutChange
                         )
-                        if (!state.discoverMatchHomeLayout) {
-                            M3PickerTile(
-                                icon = Icons.Rounded.GridView,
-                                iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                                iconFg = MaterialTheme.colorScheme.onSecondaryContainer,
-                                title = "Layout style",
-                                selectedValue = state.discoverLayoutStyle.displayName,
-                                shape = m3GroupItemShape(1, layoutItemsCount),
-                                onClick = { activePicker = ActivePicker.DISCOVER_LAYOUT }
-                            )
-                            M3PickerTile(
-                                icon = Icons.Rounded.ViewColumn,
-                                iconBg = MaterialTheme.colorScheme.tertiaryContainer,
-                                iconFg = MaterialTheme.colorScheme.onTertiaryContainer,
-                                title = "Columns",
-                                selectedValue = "${state.discoverColumns} cols",
-                                shape = m3GroupItemShape(2, layoutItemsCount),
-                                onClick = { activePicker = ActivePicker.DISCOVER_COLS }
-                            )
-                            M3SwitchTile(
-                                icon = Icons.AutoMirrored.Rounded.Label,
-                                iconBg = MaterialTheme.colorScheme.secondaryContainer,
-                                iconFg = MaterialTheme.colorScheme.onSecondaryContainer,
-                                title = "Show website labels",
-                                checked = state.showDiscoverLabels,
-                                shape = m3GroupItemShape(3, layoutItemsCount),
-                                onCheckedChange = onShowDiscoverLabelsChange
-                            )
+                        AnimatedVisibility(
+                            visible = !state.discoverMatchHomeLayout,
+                            enter = fadeIn(tween(180)) + expandVertically(spring(dampingRatio = 0.85f, stiffness = 520f)),
+                            exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                M3PickerTile(
+                                    icon = Icons.Rounded.GridView,
+                                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                                    iconFg = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    title = "Layout style",
+                                    selectedValue = state.discoverLayoutStyle.displayName,
+                                    shape = m3GroupItemShape(1, 6),
+                                    onClick = { activePicker = ActivePicker.DISCOVER_LAYOUT }
+                                )
+                                M3PickerTile(
+                                    icon = Icons.Rounded.ViewColumn,
+                                    iconBg = MaterialTheme.colorScheme.tertiaryContainer,
+                                    iconFg = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    title = "Columns",
+                                    selectedValue = "${state.discoverColumns} cols",
+                                    shape = m3GroupItemShape(2, 6),
+                                    onClick = { activePicker = ActivePicker.DISCOVER_COLS }
+                                )
+                                M3SwitchTile(
+                                    icon = Icons.AutoMirrored.Rounded.Label,
+                                    iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                                    iconFg = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    title = "Show website labels",
+                                    checked = state.showDiscoverLabels,
+                                    shape = m3GroupItemShape(3, 6),
+                                    onCheckedChange = onShowDiscoverLabelsChange
+                                )
+                            }
                         }
                         M3SwitchTile(
                             icon = Icons.Rounded.Search,
@@ -1104,12 +1445,17 @@ fun SettingsCategorySheet(
                                         Text("${state.drawerIconSizeDp} dp • All Apps only", style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.5.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                     val previewApp = state.installedApps.firstOrNull()
-                                    FullAppIcon(
-                                        bitmap = previewApp?.iconBitmap,
-                                        fallbackLabel = previewApp?.label ?: "A",
-                                        iconShape = state.appIconShape,
-                                        size = state.drawerIconSizeDp.dp
-                                    )
+                                    Box(
+                                        modifier = Modifier.size(72.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        FullAppIcon(
+                                            bitmap = previewApp?.iconBitmap,
+                                            fallbackLabel = previewApp?.label ?: "A",
+                                            iconShape = state.appIconShape,
+                                            size = state.drawerIconSizeDp.dp
+                                        )
+                                    }
                                 }
                                 Slider(
                                     value = state.drawerIconSizeDp.toFloat(),
@@ -1168,7 +1514,7 @@ fun SettingsCategorySheet(
                             contentColor = MaterialTheme.colorScheme.onPrimary,
                             subtitleColor = MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.85f),
                             enabled = !state.isBackupBusy,
-                            trailing = if (state.isBackupBusy) {
+                            trailing = if (state.isBackupBusy && state.backupActiveOp == BackupOp.BACKUP) {
                                 {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(20.dp),
@@ -1190,6 +1536,15 @@ fun SettingsCategorySheet(
                             subtitle = "Load a saved Daylight backup",
                             shape = m3GroupItemShape(1, 2),
                             enabled = !state.isBackupBusy,
+                            trailing = if (state.isBackupBusy && state.backupActiveOp == BackupOp.RESTORE) {
+                                {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.5.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            } else null,
                             onClick = {
                                 haptics.tick()
                                 showRestoreBackupDialog = true
@@ -1197,16 +1552,26 @@ fun SettingsCategorySheet(
                         )
                     }
 
-                    if (!state.backupStatusMessage.isNullOrBlank()) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        M3ListTile(
-                            icon = Icons.Rounded.Check,
-                            iconBg = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.12f),
-                            iconFg = MaterialTheme.colorScheme.onSecondaryContainer,
-                            title = state.backupStatusMessage,
-                            containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
+                    AnimatedVisibility(
+                        visible = !state.backupStatusMessage.isNullOrBlank(),
+                        enter = fadeIn(tween(180)) + expandVertically(spring(dampingRatio = 0.85f, stiffness = 520f)),
+                        exit = fadeOut(tween(120)) + shrinkVertically(tween(160))
+                    ) {
+                        val isErr = state.backupStatusIsError
+                        val statusBg = if (isErr) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.secondaryContainer
+                        val statusFg = if (isErr) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSecondaryContainer
+                        Column {
+                            Spacer(modifier = Modifier.height(14.dp))
+                            M3ListTile(
+                                icon = if (isErr) Icons.Rounded.ErrorOutline else Icons.Rounded.Check,
+                                iconBg = statusFg.copy(alpha = 0.12f),
+                                iconFg = statusFg,
+                                title = state.backupStatusMessage.orEmpty(),
+                                titleMaxLines = 4,
+                                containerColor = statusBg,
+                                contentColor = statusFg
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -1267,7 +1632,7 @@ fun SettingsCategorySheet(
             title = "Color palette",
             options = ThemePalette.entries,
             selectedOption = state.themePalette,
-            labelFor = ::paletteDisplayLabel,
+            labelFor = { it.displayName },
             leadingPreview = { palette, _ -> M3PaletteSwatchCircle(palette = palette, sizeDp = 28) },
             note = if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) "Dynamic colors require Android 12+" else null,
             onSelect = onPaletteChange,
@@ -1303,6 +1668,14 @@ fun SettingsCategorySheet(
                     WallpaperMode.SOLID -> onWallpaperModeChange(WallpaperMode.SOLID)
                 }
             },
+            onDismiss = { activePicker = null }
+        )
+
+        ActivePicker.WALLPAPER_EFFECT -> WallpaperEffectDialog(
+            selectedEffect = state.wallpaperEffect,
+            amount = state.wallpaperScrimAlpha,
+            onSelectEffect = onWallpaperEffectChange,
+            onAmountChange = onWallpaperScrimChange,
             onDismiss = { activePicker = null }
         )
 
@@ -1399,7 +1772,10 @@ fun SettingsCategorySheet(
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("Restore from backup?") },
-            text = { Text("This will replace your current settings, manually set app icons, widgets, and saved websites with the ones inside the file you pick.") },
+            text = {
+                ClearDialogBlur()
+                Text("This will replace your current settings, manually set app icons, widgets, and saved websites with the ones inside the file you pick.")
+            },
             confirmButton = {
                 TextButton(onClick = { showRestoreBackupDialog = false; haptics.confirm(); onRestoreFromFile() }) {
                     Text("Choose file", color = MaterialTheme.colorScheme.primary)
@@ -1420,7 +1796,10 @@ fun SettingsCategorySheet(
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("Restore defaults?") },
-            text = { Text("Resets shortcuts, widgets, hidden apps, custom names, custom icons, and Discover websites. Your name, wallpaper, icon pack, and theme stay saved.") },
+            text = {
+                ClearDialogBlur()
+                Text("Resets shortcuts, widgets, hidden apps, custom names, custom icons, and Discover websites. Your name, wallpaper, icon pack, and theme stay saved.")
+            },
             confirmButton = {
                 TextButton(onClick = { showResetDialog = false; haptics.confirm(); onResetDefaults() }) {
                     Text("Restore", color = MaterialTheme.colorScheme.primary)
@@ -1441,7 +1820,10 @@ fun SettingsCategorySheet(
             titleContentColor = MaterialTheme.colorScheme.onSurface,
             textContentColor = MaterialTheme.colorScheme.onSurfaceVariant,
             title = { Text("Reset starter sites?") },
-            text = { Text("Replaces your Discover links with the default popular websites and re-syncs their icons.") },
+            text = {
+                ClearDialogBlur()
+                Text("Replaces your Discover links with the default popular websites and re-syncs their icons.")
+            },
             confirmButton = {
                 TextButton(onClick = { showResetSitesDialog = false; haptics.confirm(); onResetDiscoverSites() }) {
                     Text("Reset", color = MaterialTheme.colorScheme.primary)
@@ -1468,8 +1850,19 @@ fun IconPickerSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
-    var selectedPack by remember(defaultPackPackage, availablePacks) {
-        mutableStateOf(defaultPackPackage ?: availablePacks.firstOrNull()?.packageName)
+    val motion = LocalMotionConfig.current
+    val haptics = rememberExpressiveHaptics()
+    var selectedPack by remember(defaultPackPackage) {
+        mutableStateOf(
+            defaultPackPackage?.takeIf { p -> availablePacks.any { it.packageName == p } }
+                ?: availablePacks.firstOrNull()?.packageName
+        )
+    }
+    LaunchedEffect(availablePacks) {
+        if (selectedPack == null || availablePacks.none { it.packageName == selectedPack }) {
+            selectedPack = defaultPackPackage?.takeIf { p -> availablePacks.any { it.packageName == p } }
+                ?: availablePacks.firstOrNull()?.packageName
+        }
     }
     var drawableNames by remember { mutableStateOf<List<String>>(emptyList()) }
     var isLoading by remember { mutableStateOf(false) }
@@ -1494,6 +1887,9 @@ fun IconPickerSheet(
     }
 
     val gridState = androidx.compose.foundation.lazy.grid.rememberLazyGridState()
+    LaunchedEffect(selectedPack, query) {
+        gridState.scrollToItem(0)
+    }
     DaylightSheetOverlay(
         onDismissRequest = onDismiss,
         fillHeightFraction = 0.84f,
@@ -1521,7 +1917,10 @@ fun IconPickerSheet(
                         Text(displayLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                TextButton(onClick = { onApplyCustomIcon(null, null) }) {
+                TextButton(onClick = {
+                    haptics.tick()
+                    onApplyCustomIcon(null, null)
+                }) {
                     Text("Reset", color = MaterialTheme.colorScheme.primary)
                 }
             }
@@ -1533,7 +1932,9 @@ fun IconPickerSheet(
                     Text(
                         text = "No 3rd-party icon packs found on this device. Install any ADW/Nova/Lawnchair icon pack to pick custom icons.",
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }
             } else {
@@ -1545,7 +1946,11 @@ fun IconPickerSheet(
                         val selected = selectedPack == pack.packageName
                         FilterChip(
                             selected = selected,
-                            onClick = { selectedPack = pack.packageName; query = "" },
+                            onClick = {
+                                haptics.tick()
+                                selectedPack = pack.packageName
+                                query = ""
+                            },
                             label = { Text(pack.label, maxLines = 1) },
                             border = null,
                             colors = FilterChipDefaults.filterChipColors(
@@ -1577,62 +1982,105 @@ fun IconPickerSheet(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                if (isLoading) {
-                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(strokeWidth = 3.dp)
-                    }
-                } else if (filteredNames.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                        Text("No matching icons found", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                } else {
-                    val activePack = selectedPack ?: return@Column
-                    val previewCache = remember(activePack) { android.util.LruCache<String, ImageBitmap>(180) }
-                    LazyVerticalGrid(
-                        state = gridState,
-                        columns = GridCells.Fixed(4),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        contentPadding = PaddingValues(bottom = 16.dp),
-                        modifier = Modifier.fillMaxWidth().weight(1f)
-                    ) {
-                        items(filteredNames, key = { "$activePack|$it" }, contentType = { "iconItem" }) { name ->
-                            val cacheKey = "$activePack|$name"
-                            var previewBmp by remember(cacheKey) { mutableStateOf(previewCache.get(cacheKey)) }
-                            LaunchedEffect(cacheKey) {
-                                if (previewBmp == null) {
-                                    val loaded = withContext(Dispatchers.IO) {
-                                        IconPackManager.loadSingleDrawableBitmap(context, activePack, name, 96)?.asImageBitmap()
-                                    }
-                                    if (loaded != null) {
-                                        previewCache.put(cacheKey, loaded)
-                                        previewBmp = loaded
-                                    }
-                                }
+                val activePack = selectedPack
+                AnimatedContent(
+                    targetState = when {
+                        isLoading || activePack == null -> 0
+                        filteredNames.isEmpty() -> 1
+                        else -> 2
+                    },
+                    transitionSpec = { fadeIn(tween(170)) togetherWith fadeOut(tween(100)) },
+                    label = "iconPickerContent",
+                    modifier = Modifier.fillMaxWidth().weight(1f)
+                ) { viewState ->
+                    when (viewState) {
+                        0 -> {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(strokeWidth = 3.dp)
                             }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
-                                    .clickable { onApplyCustomIcon(activePack, name) }
-                                    .padding(10.dp),
-                                contentAlignment = Alignment.Center
+                        }
+                        1 -> {
+                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                Text(
+                                    "No matching icons found",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                        else -> {
+                            val packKey = activePack ?: return@AnimatedContent
+                            val previewCache = remember(packKey) { android.util.LruCache<String, ImageBitmap>(180) }
+                            LazyVerticalGrid(
+                                state = gridState,
+                                columns = GridCells.Fixed(4),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = PaddingValues(bottom = 16.dp),
+                                modifier = Modifier.fillMaxSize()
                             ) {
-                                val bmp = previewBmp
-                                if (bmp != null) {
-                                    Image(
-                                        bitmap = bmp,
-                                        contentDescription = name,
-                                        contentScale = ContentScale.Fit,
-                                        modifier = Modifier.size(46.dp)
+                                items(filteredNames, key = { "$packKey|$it" }, contentType = { "iconItem" }) { name ->
+                                    val cacheKey = "$packKey|$name"
+                                    var previewBmp by remember(cacheKey) { mutableStateOf(previewCache.get(cacheKey)) }
+                                    LaunchedEffect(cacheKey) {
+                                        if (previewBmp == null) {
+                                            val loaded = withContext(Dispatchers.IO) {
+                                                IconPackManager.loadSingleDrawableBitmap(context, packKey, name, 96)?.asImageBitmap()
+                                            }
+                                            if (loaded != null) {
+                                                previewCache.put(cacheKey, loaded)
+                                                previewBmp = loaded
+                                            }
+                                        }
+                                    }
+                                    val tileInteraction = remember { MutableInteractionSource() }
+                                    val tilePressed by tileInteraction.collectIsPressedAsState()
+                                    val tileScale by animateFloatAsState(
+                                        targetValue = if (tilePressed) 0.91f else 1f,
+                                        animationSpec = CrispMotion.pressScaleSpec(motion.responsiveMotion),
+                                        label = "iconPickScale"
                                     )
-                                } else {
                                     Box(
                                         modifier = Modifier
-                                            .size(38.dp)
-                                            .clip(CircleShape)
-                                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                                    )
+                                            .graphicsLayer {
+                                                scaleX = tileScale
+                                                scaleY = tileScale
+                                            }
+                                            .clip(RoundedCornerShape(20.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                            .clickable(
+                                                interactionSource = tileInteraction,
+                                                indication = ripple(bounded = true)
+                                            ) {
+                                                haptics.confirm()
+                                                onApplyCustomIcon(packKey, name)
+                                            }
+                                            .padding(10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Crossfade(
+                                            targetState = previewBmp,
+                                            animationSpec = tween(160),
+                                            label = "iconPickFade"
+                                        ) { bmp ->
+                                            if (bmp != null) {
+                                                Image(
+                                                    bitmap = bmp,
+                                                    contentDescription = name,
+                                                    contentScale = ContentScale.Fit,
+                                                    modifier = Modifier.size(46.dp)
+                                                )
+                                            } else {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(38.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.surfaceContainerHighest)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }
